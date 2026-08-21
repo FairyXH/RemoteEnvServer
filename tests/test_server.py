@@ -224,6 +224,28 @@ def test_consumer_ping_replays_latest_subscription(tmp_path):
             assert replay["cached"] is True
 
 
+def test_broadcast_does_not_wait_for_slow_consumer(tmp_path):
+    with make_client(tmp_path) as client:
+        device_token = create_token(client, kind="device", device_id="fast-device", label="collector")
+        consumer_token = create_token(client, kind="consumer", label="android")
+        with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer:
+            auth_collector(collector, device_token, "fast-device")
+            collector.receive_json()
+            consumer.send_json({"type": "auth", "role": "consumer", "token": consumer_token})
+            consumer.receive_json()
+            consumer.receive_json()
+            consumer.send_json({"type": "subscribe", "device_id": "fast-device", "data_types": ["wifi"]})
+            assert consumer.receive_json()["type"] == "subscription_result"
+            # Do not receive from consumer after subscription. Collector must still
+            # be able to upload multiple messages without keepalive timeout.
+            for sequence in range(1, 8):
+                collector.send_json({
+                    "type": "environment_data", "version": 1, "device_id": "fast-device",
+                    "data_type": "wifi", "timestamp": 1755745200123 + sequence,
+                    "sequence": sequence, "data": {"networks": []},
+                })
+
+
 def test_ble_raw_payload_is_stored_and_forwarded_unchanged(tmp_path):
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="esp32-raw", label="raw collector")

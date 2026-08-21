@@ -116,26 +116,42 @@ async def run(server: str, device_id: str, token: str, interval: float) -> None:
     url = normalize_ws_url(server)
     sequences = {"bluetooth": 0, "wifi": 0, "cell": 0}
     print(f"Connecting to {url} as {device_id} ...")
-    async with websockets.connect(url, ping_interval=15, ping_timeout=10, max_size=1 << 20) as socket:
-        await socket.send(json.dumps(auth_message(device_id, token), separators=(",", ":")))
-        auth = json.loads(await socket.recv())
-        if auth.get("type") != "auth_result" or not auth.get("success"):
-            raise RuntimeError(f"collector authentication failed: {auth.get('message', auth)}")
-        print("Authenticated. Press Ctrl+C to stop.")
-        while True:
-            for data_type, generator in (
-                ("bluetooth", random_bluetooth),
-                ("wifi", random_wifi),
-                ("cell", random_cell),
-            ):
-                sequences[data_type] += 1
-                payload = envelope(device_id, data_type, sequences[data_type], generator())
-                await socket.send(json.dumps(payload, separators=(",", ":")))
-            print(
-                f"uploaded bluetooth={sequences['bluetooth']} "
-                f"wifi={sequences['wifi']} cell={sequences['cell']}"
-            )
-            await asyncio.sleep(interval)
+    while True:
+        try:
+            async with websockets.connect(
+                url,
+                ping_interval=15,
+                ping_timeout=10,
+                close_timeout=5,
+                max_size=1 << 20,
+            ) as socket:
+                await socket.send(json.dumps(auth_message(device_id, token), separators=(",", ":")))
+                auth = json.loads(await socket.recv())
+                if auth.get("type") != "auth_result" or not auth.get("success"):
+                    raise RuntimeError(f"collector authentication failed: {auth.get('message', auth)}")
+                print("Authenticated. Press Ctrl+C to stop.")
+                while True:
+                    for data_type, generator in (
+                        ("bluetooth", random_bluetooth),
+                        ("wifi", random_wifi),
+                        ("cell", random_cell),
+                    ):
+                        sequences[data_type] += 1
+                        payload = envelope(device_id, data_type, sequences[data_type], generator())
+                        await socket.send(json.dumps(payload, separators=(",", ":")))
+                    print(
+                        f"uploaded bluetooth={sequences['bluetooth']} "
+                        f"wifi={sequences['wifi']} cell={sequences['cell']}"
+                    )
+                    await asyncio.sleep(interval)
+        except KeyboardInterrupt:
+            raise
+        except websockets.exceptions.ConnectionClosed as error:
+            print(f"Connection closed ({error}); reconnecting in 3 seconds...")
+            await asyncio.sleep(3)
+        except (TimeoutError, OSError) as error:
+            print(f"Connection error ({error}); reconnecting in 3 seconds...")
+            await asyncio.sleep(3)
 
 
 def main() -> None:

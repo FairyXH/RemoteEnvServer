@@ -25,6 +25,7 @@ class Session:
     token_id: int
     connection_id: int
     subscriptions: dict[str, set[str]] = field(default_factory=dict)
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class RateLimiter:
@@ -167,6 +168,17 @@ class RemoteBus:
         self.metrics["data_messages"] += 1
         await self.broadcast_environment(payload)
 
+    async def send_json(self, session: Session, payload: dict[str, Any]) -> bool:
+        try:
+            async with session.send_lock:
+                await asyncio.wait_for(session.websocket.send_json(payload), timeout=2.0)
+            return True
+        except Exception:
+            LOGGER.debug("session send failed role=%s device=%s", session.role, session.device_id, exc_info=True)
+            async with self._lock:
+                self.sessions.discard(session)
+            return False
+
     async def send_latest_subscriptions(self, session: Session) -> None:
         for device_id, data_types in list(session.subscriptions.items()):
             for payload in self.database.latest_for(device_id, data_types):
@@ -218,17 +230,13 @@ class RemoteBus:
 
     async def broadcast_environment(self, payload: dict[str, Any]) -> None:
         async with self._lock:
-            sessions = list(self.sessions)
+            sessions = [
+                session for session in self.sessions
+                if session.role == "consumer"
+                and payload["data_type"] in session.subscriptions.get(payload["device_id"], set())
+            ]
         for session in sessions:
-            if session.role != "consumer":
-                continue
-            types = session.subscriptions.get(payload["device_id"])
-            if types is None or payload["data_type"] not in types:
-                continue
-            try:
-                await session.websocket.send_json({**payload, "cached": False})
-            except Exception:
-                LOGGER.debug("consumer send failed", exc_info=True)
+            asyncio.create_task(self.send_json(session, {**payload, "cached": False}))
 
     async def send_device_list(self, websocket: WebSocket) -> None:
         await websocket.send_json({"type": "device_list", "devices": self.database.list_devices()})
