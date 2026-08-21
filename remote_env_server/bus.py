@@ -107,6 +107,7 @@ class RemoteBus:
                 device_type=message.device.device_type,
                 capabilities=message.device.capabilities,
                 online=True,
+                role="collector",
             )
         elif message.device is not None and message.device_id:
             self.database.upsert_device(
@@ -115,6 +116,7 @@ class RemoteBus:
                 device_type=message.device.device_type,
                 capabilities=message.device.capabilities,
                 online=True,
+                role="client",
             )
         connection_id = self.database.record_connection(message.role, message.device_id, str(websocket.client))
         session = Session(websocket, message.role, message.device_id, record.token_id, connection_id)

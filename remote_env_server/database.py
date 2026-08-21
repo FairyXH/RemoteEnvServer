@@ -59,6 +59,7 @@ class Database:
                     name TEXT NOT NULL,
                     device_type TEXT NOT NULL,
                     capabilities_json TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'collector',
                     online INTEGER NOT NULL DEFAULT 0,
                     last_seen INTEGER,
                     last_data INTEGER,
@@ -108,9 +109,15 @@ class Database:
                 );
                 """
             )
+            device_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(devices)").fetchall()}
+            if "role" not in device_columns:
+                self._conn.execute("ALTER TABLE devices ADD COLUMN role TEXT NOT NULL DEFAULT 'collector'")
             columns = {row[1] for row in self._conn.execute("PRAGMA table_info(tokens)").fetchall()}
             if "token_value" not in columns:
                 self._conn.execute("ALTER TABLE tokens ADD COLUMN token_value TEXT")
+            self._conn.execute(
+                "UPDATE devices SET role='client' WHERE device_id IN (SELECT device_id FROM tokens WHERE kind='consumer' AND device_id IS NOT NULL)"
+            )
             self._conn.execute(
                 """
                 INSERT INTO data_totals(device_id,upload_count,total_bytes,last_data_at)
@@ -204,21 +211,21 @@ class Database:
             self._conn.execute("UPDATE tokens SET last_used_at=? WHERE id=?", (used, row["id"]))
             return self._token_from_row(dict(row) | {"last_used_at": used})
 
-    def upsert_device(self, *, device_id: str, name: str, device_type: str, capabilities: list[str], online: bool) -> None:
+    def upsert_device(self, *, device_id: str, name: str, device_type: str, capabilities: list[str], online: bool, role: str = "collector") -> None:
         import json
 
         stamp = now_ms()
         with self._lock, self._conn:
             self._conn.execute(
                 """
-                INSERT INTO devices(device_id,name,device_type,capabilities_json,online,last_seen,created_at,updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO devices(device_id,name,device_type,capabilities_json,role,online,last_seen,created_at,updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(device_id) DO UPDATE SET
                   name=excluded.name, device_type=excluded.device_type,
-                  capabilities_json=excluded.capabilities_json, online=excluded.online,
+                  capabilities_json=excluded.capabilities_json, role=excluded.role, online=excluded.online,
                   last_seen=excluded.last_seen, updated_at=excluded.updated_at
                 """,
-                (device_id, name, device_type, json.dumps(capabilities), int(online), stamp, stamp, stamp),
+                (device_id, name, device_type, json.dumps(capabilities), role, int(online), stamp, stamp, stamp),
             )
 
     def set_device_online(self, device_id: str, online: bool) -> None:
@@ -241,8 +248,7 @@ class Database:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT d.*, (SELECT COUNT(*) FROM latest_data ld WHERE ld.device_id=d.device_id) AS data_count,
-                       EXISTS(SELECT 1 FROM tokens t WHERE t.device_id=d.device_id AND t.kind='consumer' AND t.enabled=1) AS client
+                SELECT d.*, (SELECT COUNT(*) FROM latest_data ld WHERE ld.device_id=d.device_id) AS data_count
                 FROM devices d ORDER BY d.device_id
                 """
             ).fetchall()
@@ -256,7 +262,8 @@ class Database:
                 "last_seen": row["last_seen"],
                 "last_data": row["last_data"],
                 "data_count": int(row["data_count"] or 0),
-                "client": bool(row["client"]),
+                "role": row["role"],
+                "client": row["role"] == "client",
             }
             for row in rows
         ]
