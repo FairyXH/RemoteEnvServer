@@ -129,6 +129,17 @@ GET /api/dashboard
 
 ### 3.4 获取设备列表
 
+管理器还支持以下设备管理接口：
+
+```http
+POST /api/devices
+PUT /api/devices/{device_id}
+DELETE /api/devices/{device_id}
+GET /api/latest-data?device_id=<optional>
+```
+
+这些接口供后台管理器维护设备信息和查看最新环境数据。
+
 ```http
 GET /api/devices
 ```
@@ -187,7 +198,7 @@ GET /api/tokens
 }
 ```
 
-注意：响应中不会包含 Token 原文。
+注意：响应会返回后端管理器所保存的 `token_value`。这是后台管理页面的管理数据，不应将该接口暴露给普通用户或公网。
 
 ### 3.6 创建 Token
 

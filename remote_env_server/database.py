@@ -30,6 +30,7 @@ def token_fingerprint(token: str) -> str:
 class TokenRecord:
     token_id: int
     token_hash: str
+    token_value: str | None
     token_kind: str
     device_id: str | None
     enabled: bool
@@ -65,6 +66,7 @@ class Database:
                 CREATE TABLE IF NOT EXISTS tokens (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     token_hash TEXT NOT NULL UNIQUE,
+                    token_value TEXT,
                     kind TEXT NOT NULL,
                     device_id TEXT,
                     label TEXT NOT NULL DEFAULT '',
@@ -98,6 +100,9 @@ class Database:
                 );
                 """
             )
+            columns = {row[1] for row in self._conn.execute("PRAGMA table_info(tokens)").fetchall()}
+            if "token_value" not in columns:
+                self._conn.execute("ALTER TABLE tokens ADD COLUMN token_value TEXT")
 
     def close(self) -> None:
         with self._lock:
@@ -108,8 +113,8 @@ class Database:
         created = now_ms()
         with self._lock, self._conn:
             cur = self._conn.execute(
-                "INSERT INTO tokens(token_hash, kind, device_id, label, created_at) VALUES (?, ?, ?, ?, ?)",
-                (hash_token(raw), kind, device_id, label, created),
+                "INSERT INTO tokens(token_hash, token_value, kind, device_id, label, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (hash_token(raw), raw, kind, device_id, label, created),
             )
             token_id = int(cur.lastrowid)
         return self.get_token(token_id), raw
@@ -252,6 +257,36 @@ class Database:
                 "UPDATE connections SET disconnected_at=? WHERE id=?", (now_ms(), connection_id)
             )
 
+    def delete_device(self, device_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM devices WHERE device_id=?", (device_id,))
+            self._conn.execute("DELETE FROM latest_data WHERE device_id=?", (device_id,))
+            self._conn.execute("DELETE FROM tokens WHERE device_id=?", (device_id,))
+
+    def update_device(self, device_id: str, *, name: str, device_type: str, capabilities: list[str]) -> None:
+        import json
+
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE devices SET name=?, device_type=?, capabilities_json=?, updated_at=? WHERE device_id=?",
+                (name, device_type, json.dumps(capabilities), now_ms(), device_id),
+            )
+
+    def list_latest_data(self, device_id: str | None = None) -> list[dict[str, Any]]:
+        import json
+
+        with self._lock:
+            if device_id:
+                rows = self._conn.execute(
+                    "SELECT envelope_json FROM latest_data WHERE device_id=? ORDER BY device_id, data_type",
+                    (device_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT envelope_json FROM latest_data ORDER BY device_id, data_type"
+                ).fetchall()
+        return [json.loads(row["envelope_json"]) for row in rows]
+
     def stats(self) -> dict[str, int]:
         with self._lock:
             online = self._conn.execute("SELECT COUNT(*) FROM devices WHERE online=1").fetchone()[0]
@@ -264,6 +299,7 @@ class Database:
         return TokenRecord(
             token_id=int(row["id"]),
             token_hash=str(row["token_hash"]),
+            token_value=row["token_value"],
             token_kind=str(row["kind"]),
             device_id=row["device_id"],
             enabled=bool(row["enabled"]),

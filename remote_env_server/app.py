@@ -11,25 +11,40 @@ from fastapi.responses import HTMLResponse
 
 from .bus import RemoteBus
 from .database import Database
-from .models import TokenCreateRequest, TokenToggleRequest
+from .models import DeviceCreateRequest, DeviceUpdateRequest, TokenCreateRequest, TokenToggleRequest
 
 LOGGER = logging.getLogger("remote_env.api")
 
 
 DASHBOARD_HTML = """<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>Remote Environment Server</title>
-<style>body{font-family:system-ui;background:#101114;color:#eee;margin:2rem;max-width:1000px}section{background:#1b1d22;border-radius:12px;padding:1rem;margin:1rem 0}pre{white-space:pre-wrap;color:#b9d7ff}button,input{padding:.5rem .8rem;margin:.2rem;border-radius:6px;border:1px solid #555;background:#252830;color:#eee}button{cursor:pointer}</style></head>
-<body><h1>Remote Environment Server</h1><section><h2>Dashboard</h2><pre id="stats">loading...</pre></section>
-<section><h2>Devices</h2><pre id="devices">loading...</pre></section>
-<section><h2>Create token</h2>
-<button onclick="createConsumerToken()">Create consumer token</button>
-<div><input id="deviceId" placeholder="Device ID，例如 esp32-001"><input id="deviceLabel" placeholder="Device label"><button onclick="createDeviceToken()">Create device token</button></div>
-<pre id="token"></pre></section>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>远程环境管理器</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}body{margin:0;background:#0b0d11;color:#eef1f7}header{padding:28px 5vw;background:linear-gradient(135deg,#18243a,#11151e);border-bottom:1px solid #2b3444}main{max-width:1400px;margin:0 auto;padding:24px 5vw}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}.card{background:linear-gradient(145deg,rgba(45,56,75,.78),rgba(22,26,35,.88));border:1px solid rgba(180,200,230,.15);border-radius:18px;padding:18px;box-shadow:0 12px 32px #0004}.metric{font-size:30px;font-weight:700}.muted{color:#aab5c7;font-size:13px}.online{color:#55e39a}.offline{color:#ff8f8f}.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0}button,input,select{border:1px solid #46536a;background:#1c2330;color:#eef1f7;border-radius:9px;padding:9px 11px}button{cursor:pointer}button.primary{background:#3478e5;border-color:#4790ff}.data-row{border-top:1px solid #ffffff18;padding:12px 0}.pill{display:inline-block;border-radius:999px;padding:3px 9px;background:#ffffff14;font-size:12px;margin:2px}.device-actions{display:flex;gap:6px;margin-top:12px}.token{font-family:ui-monospace,monospace;word-break:break-all;color:#ffd37d}.empty{color:#9aa7bb;padding:16px 0}.section-title{display:flex;justify-content:space-between;align-items:center;margin-top:28px}</style></head>
+<body><header><h1>远程环境管理器</h1><div class="muted">设备、Token 与实时环境数据总线</div></header><main>
+<section class="grid" id="metrics"></section>
+<div class="section-title"><h2>设备管理</h2><button onclick="openDeviceForm()" class="primary">新增设备</button></div><section id="devices" class="grid"></section>
+<div class="section-title"><h2>Token 管理</h2><div><button onclick="createConsumerToken()">创建 Consumer Token</button><button onclick="createDeviceToken()">创建 Device Token</button></div></div><section id="tokens" class="grid"></section>
+<div class="section-title"><h2>实时数据面板</h2><select id="deviceFilter" onchange="loadData()"><option value="">全部设备</option></select></div><section id="dataPanel" class="grid"></section>
+<div id="modal"></div></main>
 <script>
-async function load(){let s=await fetch('/api/dashboard');let d=await s.json();stats.textContent=JSON.stringify(d.stats,null,2);devices.textContent=JSON.stringify(d.devices,null,2)}
-async function createToken(body){let r=await fetch('/api/tokens',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});token.textContent=JSON.stringify(await r.json(),null,2);load()}
-function createConsumerToken(){createToken({kind:'consumer',label:'dashboard'})}
-function createDeviceToken(){let id=deviceId.value.trim();if(!id){token.textContent='Device ID is required';return}createToken({kind:'device',device_id:id,label:deviceLabel.value.trim()||id})}
+const $=id=>document.getElementById(id); const esc=s=>String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]));
+async function json(url,opt){let r=await fetch(url,opt);let d=await r.json();if(!r.ok)throw Error(d.detail||r.statusText);return d}
+function metric(label,value){return `<div class="card"><div class="muted">${label}</div><div class="metric">${esc(value)}</div></div>`}
+async function load(){let d=await json('/api/dashboard');let s=d.stats; $('metrics').innerHTML=metric('设备总数',s.devices)+metric('在线设备',s.online_devices)+metric('数据类型缓存',s.latest_data)+metric('实时数据消息',s.data_messages)+metric('错误数',s.errors);renderDevices(d.devices);renderFilter(d.devices);await loadTokens();await loadData()}
+function renderFilter(ds){let f=$('deviceFilter'),old=f.value;f.innerHTML='<option value="">全部设备</option>'+ds.map(x=>`<option value="${esc(x.device_id)}">${esc(x.name||x.device_id)}</option>`).join('');f.value=old}
+function renderDevices(ds){$('devices').innerHTML=ds.length?ds.map(d=>`<article class="card"><h3>${esc(d.name||d.device_id)}</h3><div class="muted">${esc(d.device_id)} · ${esc(d.device_type)}</div><p class="${d.online?'online':'offline'}">● ${d.online?'在线':'离线'}</p><div>${(d.capabilities||[]).map(x=>`<span class="pill">${esc(x)}</span>`).join('')}</div><div class="muted">最后数据：${esc(d.last_data||'暂无')}</div><div class="device-actions"><button onclick='editDevice(${JSON.stringify(d)})'>编辑</button><button onclick='deleteDevice(${JSON.stringify(d.device_id)})'>删除</button></div></article>`).join(''):'<div class="card empty">暂无设备</div>'}
+async function loadTokens(){let d=await json('/api/tokens');$('tokens').innerHTML=d.tokens.length?d.tokens.map(t=>`<article class="card"><h3>${esc(t.label||t.kind)}</h3><div class="muted">${esc(t.kind)} ${t.device_id?'· '+esc(t.device_id):''}</div><p class="token">${esc(t.token_value||'')}</p><p>${t.enabled?'<span class="online">启用</span>':'<span class="offline">禁用</span>'} · 最后使用：${esc(t.last_used_at||'暂无')}</p><div class="device-actions"><button onclick="toggleToken(${t.id},${!t.enabled})">${t.enabled?'禁用':'启用'}</button><button onclick="revokeToken(${t.id})">撤销</button><button onclick="deleteToken(${t.id})">删除</button></div></article>`).join(''):'<div class="card empty">暂无 Token</div>'}
+async function loadData(){let q=$('deviceFilter').value?('?device_id='+encodeURIComponent($('deviceFilter').value)):'',d=await json('/api/latest-data'+q);$('dataPanel').innerHTML=d.data.length?d.data.map(renderData).join(''):'<div class="card empty">暂无实时数据</div>'}
+function renderData(x){let arr=x.data?.devices||x.data?.networks||x.data?.entries||[];let title=x.data_type==='bluetooth'?'Bluetooth':x.data_type==='wifi'?'WiFi':x.data_type==='cell'?'Cell':x.data_type;let rows=arr.slice(0,12).map((v,i)=>`<div class="data-row"><b>#${i+1}</b> ${Object.entries(v).filter(([k])=>k!=='raw').map(([k,val])=>`<span class="pill">${esc(k)}: ${esc(val)}</span>`).join('')}</div>`).join('');return `<article class="card"><h3>${esc(title)}</h3><div class="muted">设备：${esc(x.device_id)} · Sequence ${esc(x.sequence)} · ${new Date(x.timestamp).toLocaleString()}</div><p>${arr.length} 条记录</p>${rows||'<div class="empty">该数据类型暂无条目</div>'}</article>`}
+function openDeviceForm(d={}){$('modal').innerHTML=`<div class="card"><h2>${d.device_id?'编辑设备':'新增设备'}</h2><div class="toolbar"><input id="fId" placeholder="Device ID" value="${esc(d.device_id||'')}" ${d.device_id?'readonly':''}><input id="fName" placeholder="设备名称" value="${esc(d.name||'')}"><input id="fType" placeholder="设备类型" value="${esc(d.device_type||'esp32')}"><input id="fCaps" placeholder="能力，逗号分隔" value="${esc((d.capabilities||[]).join(','))}"><button class="primary" onclick="saveDevice('${esc(d.device_id||'')}')">保存</button><button onclick="$('modal').innerHTML=''">取消</button></div></div>`}
+function editDevice(d){openDeviceForm(d)}
+async function saveDevice(oldId){let id=$('fId').value.trim();let body={name:$('fName').value.trim(),device_type:$('fType').value.trim(),capabilities:$('fCaps').value.split(',').map(x=>x.trim()).filter(Boolean)};if(!oldId){body.device_id=id;await json('/api/devices',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})}else await json('/api/devices/'+encodeURIComponent(oldId),{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(body)});$('modal').innerHTML='';load()}
+async function deleteDevice(id){if(confirm('删除设备及其缓存和绑定 Token？')){await fetch('/api/devices/'+encodeURIComponent(id),{method:'DELETE'});load()}}
+async function createConsumerToken(){let d=await json('/api/tokens',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({kind:'consumer',label:'dashboard'})});alert('Token 已创建：\\n'+d.token);loadTokens()}
+async function createDeviceToken(){let id=prompt('Device ID，例如 esp32-001');if(!id)return;let label=prompt('设备名称',id)||id;let d=await json('/api/tokens',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({kind:'device',device_id:id,label})});alert('Device Token 已创建：\\n'+d.token);loadTokens()}
+async function toggleToken(id,e){await json('/api/tokens/'+id+'/enabled',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({enabled:e})});loadTokens()}
+async function revokeToken(id){await fetch('/api/tokens/'+id+'/revoke',{method:'POST'});loadTokens()}
+async function deleteToken(id){if(confirm('删除 Token？')){await fetch('/api/tokens/'+id,{method:'DELETE'});loadTokens()}}
 load();setInterval(load,3000);
 </script></body></html>"""
 
@@ -64,6 +79,38 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
     async def devices() -> dict[str, Any]:
         return {"devices": database.list_devices()}
 
+    @app.post("/api/devices")
+    async def create_device(request: DeviceCreateRequest) -> dict[str, Any]:
+        database.upsert_device(
+            device_id=request.device_id,
+            name=request.name,
+            device_type=request.device_type,
+            capabilities=request.capabilities,
+            online=False,
+        )
+        return {"ok": True, "device_id": request.device_id}
+
+    @app.put("/api/devices/{device_id}")
+    async def update_device(device_id: str, request: DeviceUpdateRequest) -> dict[str, Any]:
+        if not any(item["device_id"] == device_id for item in database.list_devices()):
+            raise HTTPException(status_code=404, detail="device not found")
+        database.update_device(
+            device_id,
+            name=request.name,
+            device_type=request.device_type,
+            capabilities=request.capabilities,
+        )
+        return {"ok": True, "device_id": device_id}
+
+    @app.delete("/api/devices/{device_id}")
+    async def delete_device(device_id: str) -> dict[str, Any]:
+        database.delete_device(device_id)
+        return {"ok": True, "device_id": device_id}
+
+    @app.get("/api/latest-data")
+    async def latest_data(device_id: str | None = None) -> dict[str, Any]:
+        return {"data": database.list_latest_data(device_id)}
+
     @app.get("/api/tokens")
     async def tokens() -> dict[str, Any]:
         return {
@@ -73,6 +120,7 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
                     "kind": token.token_kind,
                     "device_id": token.device_id,
                     "label": token.label,
+                    "token_value": token.token_value,
                     "enabled": token.enabled,
                     "created_at": token.created_at,
                     "last_used_at": token.last_used_at,

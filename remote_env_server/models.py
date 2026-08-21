@@ -86,6 +86,23 @@ class TokenCreateRequest(BaseModel):
     label: str = Field(default="", max_length=128)
 
 
+class DeviceUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=128)
+    device_type: str = Field(min_length=1, max_length=64)
+    capabilities: list[str] = Field(default_factory=list, max_length=64)
+
+    @field_validator("capabilities")
+    @classmethod
+    def normalize_capabilities(cls, values: list[str]) -> list[str]:
+        return sorted({value.strip().lower() for value in values if value.strip()})
+
+
+class DeviceCreateRequest(DeviceUpdateRequest):
+    device_id: str = Field(min_length=1, max_length=128)
+
+
 class TokenToggleRequest(BaseModel):
     enabled: bool
 

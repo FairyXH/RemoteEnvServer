@@ -34,11 +34,28 @@ def auth_collector(ws, token: str, device_id: str = "esp32-001"):
     assert ws.receive_json()["type"] == "auth_result"
 
 
+def test_device_crud_and_latest_data_api(tmp_path):
+    with make_client(tmp_path) as client:
+        created = client.post(
+            "/api/devices",
+            json={"device_id": "manual-001", "name": "Manual", "device_type": "test", "capabilities": ["wifi"]},
+        )
+        assert created.status_code == 200
+        updated = client.put(
+            "/api/devices/manual-001",
+            json={"name": "Updated", "device_type": "simulator", "capabilities": ["wifi", "cell"]},
+        )
+        assert updated.status_code == 200
+        assert client.get("/api/devices").json()["devices"][0]["name"] == "Updated"
+        assert client.get("/api/latest-data").json()["data"] == []
+        assert client.delete("/api/devices/manual-001").status_code == 200
+
+
 def test_dashboard_exposes_device_token_creation_form(tmp_path):
     with make_client(tmp_path) as client:
         html = client.get("/").text
-        assert "Create device token" in html
-        assert "deviceId" in html
+        assert "创建 Device Token" in html
+        assert "deviceFilter" in html
 
         response = client.post(
             "/api/tokens",
@@ -56,7 +73,7 @@ def test_token_is_hashed_and_authentication_is_required(tmp_path):
         token = create_token(client, kind="consumer", label="android")
         listed = client.get("/api/tokens").json()["tokens"]
         assert listed[0]["enabled"] is True
-        assert "token" not in listed[0]
+        assert listed[0]["token_value"] == token
         with client.websocket_connect("/ws") as ws:
             ws.send_json({"type": "auth", "role": "consumer", "token": "wrong"})
             assert ws.receive_json()["code"] == "invalid_token"
