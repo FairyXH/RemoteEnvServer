@@ -1,0 +1,235 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from typing import Any
+
+from fastapi import WebSocket, WebSocketDisconnect
+from pydantic import ValidationError
+
+from .database import Database, TokenRecord, now_ms, token_fingerprint
+from .models import AuthMessage, EnvironmentEnvelope, HeartbeatMessage, SubscriptionMessage
+
+LOGGER = logging.getLogger("remote_env.server")
+
+
+@dataclass(eq=False)
+class Session:
+    websocket: WebSocket
+    role: str
+    device_id: str | None
+    token_id: int
+    connection_id: int
+    subscriptions: dict[str, set[str]] = field(default_factory=dict)
+
+
+class RateLimiter:
+    def __init__(self, max_events: int = 60, window_seconds: float = 60.0):
+        self.max_events = max_events
+        self.window_seconds = window_seconds
+        self._events: dict[str, deque[float]] = defaultdict(deque)
+
+    def allow(self, key: str) -> bool:
+        current = time.monotonic()
+        events = self._events[key]
+        while events and current - events[0] > self.window_seconds:
+            events.popleft()
+        if len(events) >= self.max_events:
+            return False
+        events.append(current)
+        return True
+
+
+class RemoteBus:
+    def __init__(self, database: Database, *, max_message_bytes: int = 1 << 20):
+        self.database = database
+        self.max_message_bytes = max_message_bytes
+        self.sessions: set[Session] = set()
+        self._lock = asyncio.Lock()
+        self.rate_limiter = RateLimiter()
+        self.metrics = {"messages": 0, "data_messages": 0, "bytes": 0, "errors": 0}
+
+    async def handle(self, websocket: WebSocket) -> None:
+        await websocket.accept()
+        session: Session | None = None
+        try:
+            raw = await websocket.receive_text()
+            if len(raw.encode("utf-8")) > self.max_message_bytes:
+                await self.send_error(websocket, "payload_too_large", "message exceeds limit", False)
+                return
+            session = await self.authenticate(websocket, raw)
+            if session is None:
+                return
+            async with self._lock:
+                self.sessions.add(session)
+            await self.send_device_list(websocket)
+            await self.receive_loop(session)
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            LOGGER.exception("websocket handler failed")
+        finally:
+            if session is not None:
+                async with self._lock:
+                    self.sessions.discard(session)
+                self.database.close_connection(session.connection_id)
+                if session.role == "collector" and session.device_id:
+                    self.database.set_device_online(session.device_id, False)
+                    await self.broadcast_device_list()
+
+    async def authenticate(self, websocket: WebSocket, raw: str) -> Session | None:
+        try:
+            message = AuthMessage.model_validate_json(raw)
+        except ValidationError:
+            await self.send_error(websocket, "invalid_message", "invalid auth message", False)
+            return None
+        if message.type != "auth" or message.role not in {"consumer", "collector"}:
+            await self.send_error(websocket, "unauthorized", "invalid role", False)
+            return None
+        kind = "device" if message.role == "collector" else "consumer"
+        record = self.database.authenticate(message.token, kind=kind, device_id=message.device_id)
+        if record is None:
+            LOGGER.warning("authentication failed role=%s fingerprint=%s", message.role, token_fingerprint(message.token))
+            await self.send_error(websocket, "invalid_token", "authentication failed", False)
+            return None
+        if message.role == "collector":
+            if message.device is None or message.device_id is None:
+                await self.send_error(websocket, "invalid_message", "collector device metadata required", False)
+                return None
+            self.database.upsert_device(
+                device_id=message.device_id,
+                name=message.device.name,
+                device_type=message.device.device_type,
+                capabilities=message.device.capabilities,
+                online=True,
+            )
+        connection_id = self.database.record_connection(message.role, message.device_id, str(websocket.client))
+        session = Session(websocket, message.role, message.device_id, record.token_id, connection_id)
+        await websocket.send_json(
+            {"type": "auth_result", "success": True, "role": message.role, "server_time": now_ms()}
+        )
+        await self.broadcast_device_list()
+        return session
+
+    async def receive_loop(self, session: Session) -> None:
+        while True:
+            raw = await session.websocket.receive_text()
+            self.metrics["messages"] += 1
+            self.metrics["bytes"] += len(raw.encode("utf-8"))
+            if len(raw.encode("utf-8")) > self.max_message_bytes:
+                await self.send_error(session.websocket, "payload_too_large", "message exceeds limit", False)
+                return
+            try:
+                message = json.loads(raw)
+            except json.JSONDecodeError:
+                await self.send_error(session.websocket, "invalid_message", "invalid JSON", False)
+                continue
+            message_type = message.get("type")
+            if message_type == "environment_data":
+                await self.handle_environment_data(session, message)
+            elif message_type in {"subscribe", "unsubscribe"}:
+                await self.handle_subscription(session, message)
+            elif message_type == "heartbeat":
+                await self.handle_heartbeat(session, message)
+            elif message_type == "ping":
+                await session.websocket.send_json({"type": "pong", "server_time": now_ms()})
+            else:
+                await self.send_error(session.websocket, "invalid_message", "unsupported message type", True)
+
+    async def handle_environment_data(self, session: Session, message: dict[str, Any]) -> None:
+        if session.role != "collector" or not session.device_id:
+            await self.send_error(session.websocket, "unauthorized", "only collectors may upload", False)
+            return
+        if not self.rate_limiter.allow(session.device_id):
+            await self.send_error(session.websocket, "rate_limited", "device upload rate exceeded", True)
+            return
+        try:
+            envelope = EnvironmentEnvelope.model_validate(message)
+        except ValidationError as error:
+            await self.send_error(session.websocket, "invalid_message", str(error), False)
+            return
+        if envelope.device_id != session.device_id:
+            await self.send_error(session.websocket, "unknown_device", "device identity mismatch", False)
+            return
+        latest = self.database.latest_for(envelope.device_id, {envelope.data_type})
+        if latest and envelope.sequence <= latest[0].get("sequence", -1):
+            await self.send_error(session.websocket, "sequence_rejected", "sequence is not newer", True)
+            return
+        payload = envelope.model_dump()
+        self.database.save_latest(payload)
+        self.database.mark_device_data(envelope.device_id, envelope.timestamp)
+        self.metrics["data_messages"] += 1
+        await self.broadcast_environment(payload)
+
+    async def handle_subscription(self, session: Session, message: dict[str, Any]) -> None:
+        if session.role != "consumer":
+            await self.send_error(session.websocket, "unauthorized", "only consumers may subscribe", False)
+            return
+        try:
+            subscription = SubscriptionMessage.model_validate(message)
+        except ValidationError as error:
+            await self.send_error(session.websocket, "invalid_message", str(error), False)
+            return
+        data_types = set(subscription.data_types)
+        if subscription.type == "subscribe":
+            session.subscriptions[subscription.device_id] = data_types
+            for payload in self.database.latest_for(subscription.device_id, data_types):
+                payload = dict(payload)
+                payload["cached"] = True
+                await session.websocket.send_json(payload)
+        else:
+            session.subscriptions.pop(subscription.device_id, None)
+        await session.websocket.send_json(
+            {
+                "type": "subscription_result",
+                "success": True,
+                "device_id": subscription.device_id,
+                "data_types": sorted(data_types),
+            }
+        )
+
+    async def handle_heartbeat(self, session: Session, message: dict[str, Any]) -> None:
+        try:
+            heartbeat = HeartbeatMessage.model_validate(message)
+        except ValidationError:
+            await self.send_error(session.websocket, "invalid_message", "invalid heartbeat", True)
+            return
+        await session.websocket.send_json(
+            {"type": "pong", "timestamp": heartbeat.timestamp, "server_time": now_ms()}
+        )
+        if session.device_id:
+            self.database.set_device_online(session.device_id, True)
+
+    async def broadcast_environment(self, payload: dict[str, Any]) -> None:
+        async with self._lock:
+            sessions = list(self.sessions)
+        for session in sessions:
+            if session.role != "consumer":
+                continue
+            types = session.subscriptions.get(payload["device_id"])
+            if types is None or payload["data_type"] not in types:
+                continue
+            try:
+                await session.websocket.send_json({**payload, "cached": False})
+            except Exception:
+                LOGGER.debug("consumer send failed", exc_info=True)
+
+    async def send_device_list(self, websocket: WebSocket) -> None:
+        await websocket.send_json({"type": "device_list", "devices": self.database.list_devices()})
+
+    async def broadcast_device_list(self) -> None:
+        async with self._lock:
+            consumers = [session.websocket for session in self.sessions if session.role == "consumer"]
+        for websocket in consumers:
+            try:
+                await self.send_device_list(websocket)
+            except Exception:
+                LOGGER.debug("device list send failed", exc_info=True)
+
+    async def send_error(self, websocket: WebSocket, code: str, message: str, retryable: bool) -> None:
+        self.metrics["errors"] += 1
+        await websocket.send_json({"type": "error", "code": code, "message": message, "retryable": retryable})

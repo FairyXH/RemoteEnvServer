@@ -1,0 +1,277 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import secrets
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+TOKEN_PREFIX = "rev1_"
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def token_fingerprint(token: str) -> str:
+    return hash_token(token)[:12]
+
+
+@dataclass(frozen=True)
+class TokenRecord:
+    token_id: int
+    token_hash: str
+    token_kind: str
+    device_id: str | None
+    enabled: bool
+    label: str
+    created_at: int
+    last_used_at: int | None
+
+
+class Database:
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._initialize()
+
+    def _initialize(self) -> None:
+        with self._lock, self._conn:
+            self._conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS devices (
+                    device_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    device_type TEXT NOT NULL,
+                    capabilities_json TEXT NOT NULL,
+                    online INTEGER NOT NULL DEFAULT 0,
+                    last_seen INTEGER,
+                    last_data INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS tokens (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    kind TEXT NOT NULL,
+                    device_id TEXT,
+                    label TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at INTEGER NOT NULL,
+                    last_used_at INTEGER,
+                    revoked_at INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS idx_tokens_device ON tokens(device_id);
+                CREATE TABLE IF NOT EXISTS connections (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    role TEXT NOT NULL,
+                    device_id TEXT,
+                    connected_at INTEGER NOT NULL,
+                    disconnected_at INTEGER,
+                    remote TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS latest_data (
+                    device_id TEXT NOT NULL,
+                    data_type TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    timestamp INTEGER NOT NULL,
+                    sequence INTEGER NOT NULL,
+                    envelope_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY(device_id, data_type)
+                );
+                CREATE TABLE IF NOT EXISTS server_config (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                """
+            )
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def create_token(self, *, kind: str, device_id: str | None, label: str) -> tuple[TokenRecord, str]:
+        raw = TOKEN_PREFIX + secrets.token_urlsafe(32)
+        created = now_ms()
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO tokens(token_hash, kind, device_id, label, created_at) VALUES (?, ?, ?, ?, ?)",
+                (hash_token(raw), kind, device_id, label, created),
+            )
+            token_id = int(cur.lastrowid)
+        return self.get_token(token_id), raw
+
+    def get_token(self, token_id: int) -> TokenRecord:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM tokens WHERE id=?", (token_id,)).fetchone()
+        if row is None:
+            raise KeyError(token_id)
+        return self._token_from_row(row)
+
+    def list_tokens(self) -> list[TokenRecord]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM tokens ORDER BY id DESC").fetchall()
+        return [self._token_from_row(row) for row in rows]
+
+    def set_token_enabled(self, token_id: int, enabled: bool) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE tokens SET enabled=? WHERE id=?", (int(enabled), token_id))
+
+    def revoke_token(self, token_id: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE tokens SET enabled=0, revoked_at=? WHERE id=?", (now_ms(), token_id)
+            )
+
+    def delete_token(self, token_id: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM tokens WHERE id=?", (token_id,))
+
+    def authenticate(self, token: str, *, kind: str, device_id: str | None = None) -> TokenRecord | None:
+        token_hash = hash_token(token)
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT * FROM tokens WHERE token_hash=? AND kind=? AND enabled=1 AND revoked_at IS NULL",
+                (token_hash, kind),
+            ).fetchone()
+            if row is None:
+                return None
+            if kind == "device" and row["device_id"] != device_id:
+                return None
+            used = now_ms()
+            self._conn.execute("UPDATE tokens SET last_used_at=? WHERE id=?", (used, row["id"]))
+            return self._token_from_row(dict(row) | {"last_used_at": used})
+
+    def upsert_device(self, *, device_id: str, name: str, device_type: str, capabilities: list[str], online: bool) -> None:
+        import json
+
+        stamp = now_ms()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO devices(device_id,name,device_type,capabilities_json,online,last_seen,created_at,updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(device_id) DO UPDATE SET
+                  name=excluded.name, device_type=excluded.device_type,
+                  capabilities_json=excluded.capabilities_json, online=excluded.online,
+                  last_seen=excluded.last_seen, updated_at=excluded.updated_at
+                """,
+                (device_id, name, device_type, json.dumps(capabilities), int(online), stamp, stamp, stamp),
+            )
+
+    def set_device_online(self, device_id: str, online: bool) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE devices SET online=?, last_seen=?, updated_at=? WHERE device_id=?",
+                (int(online), now_ms(), now_ms(), device_id),
+            )
+
+    def mark_device_data(self, device_id: str, timestamp: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE devices SET online=1, last_seen=?, last_data=?, updated_at=? WHERE device_id=?",
+                (now_ms(), timestamp, now_ms(), device_id),
+            )
+
+    def list_devices(self) -> list[dict[str, Any]]:
+        import json
+
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM devices ORDER BY device_id").fetchall()
+        return [
+            {
+                "device_id": row["device_id"],
+                "name": row["name"],
+                "device_type": row["device_type"],
+                "capabilities": json.loads(row["capabilities_json"]),
+                "online": bool(row["online"]),
+                "last_seen": row["last_seen"],
+                "last_data": row["last_data"],
+            }
+            for row in rows
+        ]
+
+    def save_latest(self, envelope: dict[str, Any]) -> None:
+        import json
+
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO latest_data(device_id,data_type,version,timestamp,sequence,envelope_json,updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(device_id,data_type) DO UPDATE SET
+                  version=excluded.version, timestamp=excluded.timestamp,
+                  sequence=excluded.sequence, envelope_json=excluded.envelope_json,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    envelope["device_id"],
+                    envelope["data_type"],
+                    envelope["version"],
+                    envelope["timestamp"],
+                    envelope["sequence"],
+                    json.dumps(envelope, separators=(",", ":")),
+                    now_ms(),
+                ),
+            )
+
+    def latest_for(self, device_id: str, data_types: set[str] | None = None) -> list[dict[str, Any]]:
+        import json
+
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT envelope_json FROM latest_data WHERE device_id=? ORDER BY data_type", (device_id,)
+            ).fetchall()
+        result = [json.loads(row["envelope_json"]) for row in rows]
+        return [row for row in result if data_types is None or row["data_type"] in data_types]
+
+    def record_connection(self, role: str, device_id: str | None, remote: str) -> int:
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO connections(role,device_id,connected_at,remote) VALUES (?, ?, ?, ?)",
+                (role, device_id, now_ms(), remote),
+            )
+            return int(cur.lastrowid)
+
+    def close_connection(self, connection_id: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE connections SET disconnected_at=? WHERE id=?", (now_ms(), connection_id)
+            )
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            online = self._conn.execute("SELECT COUNT(*) FROM devices WHERE online=1").fetchone()[0]
+            total = self._conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0]
+            latest = self._conn.execute("SELECT COUNT(*) FROM latest_data").fetchone()[0]
+        return {"devices": total, "online_devices": online, "latest_data": latest}
+
+    @staticmethod
+    def _token_from_row(row: sqlite3.Row | dict[str, Any]) -> TokenRecord:
+        return TokenRecord(
+            token_id=int(row["id"]),
+            token_hash=str(row["token_hash"]),
+            token_kind=str(row["kind"]),
+            device_id=row["device_id"],
+            enabled=bool(row["enabled"]),
+            label=str(row["label"]),
+            created_at=int(row["created_at"]),
+            last_used_at=row["last_used_at"],
+        )
+
+
+def safe_compare_token_hash(token: str, expected_hash: str) -> bool:
+    return hmac.compare_digest(hash_token(token), expected_hash)

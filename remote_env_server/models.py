@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+DATA_TYPE_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+MAX_DATA_TYPES = 32
+
+
+class AuthMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = "auth"
+    role: str
+    token: str = Field(min_length=1, max_length=512)
+    device_id: str | None = Field(default=None, min_length=1, max_length=128)
+    device: "DeviceRegistration | None" = None
+
+
+class DeviceRegistration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=128)
+    device_type: str = Field(min_length=1, max_length=64)
+    capabilities: list[str] = Field(default_factory=list, max_length=64)
+
+    @field_validator("capabilities")
+    @classmethod
+    def normalize_capabilities(cls, values: list[str]) -> list[str]:
+        return sorted({value.strip().lower() for value in values if value.strip()})
+
+
+class EnvironmentEnvelope(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    type: str = "environment_data"
+    version: int = Field(default=1, ge=1, le=1)
+    device_id: str = Field(min_length=1, max_length=128)
+    data_type: str = Field(min_length=1, max_length=64)
+    timestamp: int = Field(gt=0)
+    sequence: int = Field(ge=0)
+    data: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("data_type")
+    @classmethod
+    def validate_data_type(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not DATA_TYPE_RE.fullmatch(value):
+            raise ValueError("data_type must match ^[a-z][a-z0-9_.-]{0,63}$")
+        return value
+
+
+class SubscriptionMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: str
+    device_id: str = Field(min_length=1, max_length=128)
+    data_types: list[str] = Field(default_factory=list, max_length=MAX_DATA_TYPES)
+
+    @field_validator("data_types")
+    @classmethod
+    def normalize_data_types(cls, values: list[str]) -> list[str]:
+        result = []
+        for value in values:
+            value = value.strip().lower()
+            if not DATA_TYPE_RE.fullmatch(value):
+                raise ValueError(f"invalid data type: {value}")
+            if value not in result:
+                result.append(value)
+        return result
+
+
+class HeartbeatMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: str
+    timestamp: int = Field(gt=0)
+
+
+class TokenCreateRequest(BaseModel):
+    kind: str = Field(pattern="^(consumer|device)$")
+    device_id: str | None = Field(default=None, max_length=128)
+    label: str = Field(default="", max_length=128)
+
+
+class TokenToggleRequest(BaseModel):
+    enabled: bool
+
+
+AuthMessage.model_rebuild()
