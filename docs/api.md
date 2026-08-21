@@ -67,7 +67,31 @@ FastAPI 参数校验错误使用标准 HTTP 错误响应；业务错误通常为
 
 ## 3. HTTP 管理 API
 
-### 3.1 健康检查
+管理页面首次访问时，如果数据库尚未设置管理员密码，会要求先设置密码；之后所有管理页面和管理 API 都需要管理员登录。
+## 3.1 管理员接口
+
+```http
+GET  /admin/status
+POST /admin/setup
+POST /admin/login
+POST /admin/logout
+GET  /admin/me
+```
+
+管理员密码要求至少 12 个字符。服务端使用 PBKDF2-HMAC-SHA256 派生存储，不保存明文密码。
+登录成功后通过 HttpOnly、SameSite=Strict Cookie 建立 8 小时管理会话。
+
+管理 API 在没有有效管理员会话时返回：
+
+```json
+{
+  "detail": "administrator login required"
+}
+```
+
+HTTP 状态码为 `401`。
+
+### 3.2 健康检查
 
 ```http
 GET /healthz
@@ -175,6 +199,8 @@ GET /api/devices
 | `last_data` | integer/null | 最后一次上传数据时间 |
 
 ### 3.5 获取 Token 元数据
+
+需要管理员会话。后台管理页面会返回完整 `token_value`，用于后端管理员复制和运维；不应将该接口暴露到公网。
 
 ```http
 GET /api/tokens
