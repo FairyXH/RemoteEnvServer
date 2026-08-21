@@ -137,6 +137,8 @@ class RemoteBus:
                 await self.handle_heartbeat(session, message)
             elif message_type == "ping":
                 await session.websocket.send_json({"type": "pong", "server_time": now_ms()})
+                if session.role == "consumer":
+                    await self.send_latest_subscriptions(session)
             else:
                 await self.send_error(session.websocket, "invalid_message", "unsupported message type", True)
 
@@ -164,6 +166,15 @@ class RemoteBus:
         self.database.mark_device_data(envelope.device_id, envelope.timestamp)
         self.metrics["data_messages"] += 1
         await self.broadcast_environment(payload)
+
+    async def send_latest_subscriptions(self, session: Session) -> None:
+        for device_id, data_types in list(session.subscriptions.items()):
+            for payload in self.database.latest_for(device_id, data_types):
+                try:
+                    await session.websocket.send_json({**payload, "cached": True})
+                except Exception:
+                    LOGGER.debug("latest subscription send failed", exc_info=True)
+                    return
 
     async def handle_subscription(self, session: Session, message: dict[str, Any]) -> None:
         if session.role != "consumer":

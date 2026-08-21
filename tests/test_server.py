@@ -198,6 +198,32 @@ def test_collector_heartbeat_broadcasts_online_state(tmp_path):
             assert device_list["devices"][0]["online"] is True
 
 
+def test_consumer_ping_replays_latest_subscription(tmp_path):
+    with make_client(tmp_path) as client:
+        device_token = create_token(client, kind="device", device_id="ping-device", label="collector")
+        consumer_token = create_token(client, kind="consumer", label="android")
+        with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer:
+            auth_collector(collector, device_token, "ping-device")
+            collector.receive_json()
+            consumer.send_json({"type": "auth", "role": "consumer", "token": consumer_token})
+            consumer.receive_json()
+            consumer.receive_json()
+            consumer.send_json({"type": "subscribe", "device_id": "ping-device", "data_types": ["wifi"]})
+            assert consumer.receive_json()["type"] == "subscription_result"
+            collector.send_json({
+                "type": "environment_data", "version": 1, "device_id": "ping-device",
+                "data_type": "wifi", "timestamp": 1755745200123, "sequence": 7,
+                "data": {"networks": [{"ssid": "stable", "bssid": "02:00:00:00:00:07"}]},
+            })
+            assert consumer.receive_json()["sequence"] == 7
+            consumer.send_json({"type": "ping"})
+            assert consumer.receive_json()["type"] == "pong"
+            replay = consumer.receive_json()
+            assert replay["type"] == "environment_data"
+            assert replay["sequence"] == 7
+            assert replay["cached"] is True
+
+
 def test_ble_raw_payload_is_stored_and_forwarded_unchanged(tmp_path):
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="esp32-raw", label="raw collector")
