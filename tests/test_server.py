@@ -247,6 +247,19 @@ def test_broadcast_does_not_wait_for_slow_consumer(tmp_path):
                 })
 
 
+def test_consumer_without_device_metadata_is_listed_as_client(tmp_path):
+    with make_client(tmp_path) as client:
+        token = create_token(client, kind="consumer", label="legacy client")
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "auth", "role": "consumer", "token": token})
+            assert ws.receive_json()["type"] == "auth_result"
+        devices = client.get("/api/devices").json()["devices"]
+        consumer_device = next(item for item in devices if item["device_id"] == "consumer-1")
+        assert consumer_device["role"] == "client"
+        assert consumer_device["client"] is True
+        assert consumer_device["online"] is False
+
+
 def test_ble_raw_payload_is_stored_and_forwarded_unchanged(tmp_path):
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="esp32-raw", label="raw collector")

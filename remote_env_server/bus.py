@@ -12,7 +12,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from .database import Database, TokenRecord, now_ms, token_fingerprint
-from .models import AuthMessage, EnvironmentEnvelope, HeartbeatMessage, SubscriptionMessage
+from .models import AuthMessage, DeviceRegistration, EnvironmentEnvelope, HeartbeatMessage, SubscriptionMessage
 
 LOGGER = logging.getLogger("remote_env.server")
 
@@ -78,8 +78,9 @@ class RemoteBus:
                 async with self._lock:
                     self.sessions.discard(session)
                 self.database.close_connection(session.connection_id)
-                if session.role == "collector" and session.device_id:
+                if session.device_id:
                     self.database.set_device_online(session.device_id, False)
+                if session.role in {"collector", "consumer"} and session.device_id:
                     asyncio.create_task(self.broadcast_device_list())
 
     async def authenticate(self, websocket: WebSocket, raw: str) -> Session | None:
@@ -101,25 +102,23 @@ class RemoteBus:
             if message.device is None or message.device_id is None:
                 await self.send_error(websocket, "invalid_message", "collector device metadata required", False)
                 return None
-            self.database.upsert_device(
-                device_id=message.device_id,
-                name=message.device.name,
-                device_type=message.device.device_type,
-                capabilities=message.device.capabilities,
-                online=True,
-                role="collector",
-            )
-        elif message.device is not None and message.device_id:
-            self.database.upsert_device(
-                device_id=message.device_id,
-                name=message.device.name,
-                device_type=message.device.device_type,
-                capabilities=message.device.capabilities,
-                online=True,
-                role="client",
-            )
-        connection_id = self.database.record_connection(message.role, message.device_id, str(websocket.client))
-        session = Session(websocket, message.role, message.device_id, record.token_id, connection_id)
+            device_id = message.device_id
+            device = message.device
+            role = "collector"
+        else:
+            device_id = message.device_id or f"consumer-{record.token_id}"
+            device = message.device or DeviceRegistration(name=f"Consumer {record.token_id}", device_type="consumer", capabilities=[])
+            role = "client"
+        self.database.upsert_device(
+            device_id=device_id,
+            name=device.name,
+            device_type=device.device_type,
+            capabilities=device.capabilities,
+            online=True,
+            role=role,
+        )
+        connection_id = self.database.record_connection(message.role, device_id, str(websocket.client))
+        session = Session(websocket, message.role, device_id, record.token_id, connection_id)
         await websocket.send_json(
             {"type": "auth_result", "success": True, "role": message.role, "server_time": now_ms()}
         )
