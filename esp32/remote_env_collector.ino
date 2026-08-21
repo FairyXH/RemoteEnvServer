@@ -4,15 +4,16 @@
  * Libraries:
  *   WiFi, WebSocketsClient, ArduinoJson, BLE (ESP32 Arduino core)
  *
- * Fill all configuration values before flashing. This example demonstrates the
- * protocol and reconnect/authentication flow; BLE scan callbacks can be expanded
- * with manufacturer/service raw bytes as needed.
+  * This example uploads a complete ScanRecord-like payload when the BLE library
+ * exposes raw advertisement bytes. Manufacturer data alone is not a complete RAW
+ * record; the skeleton marks that limitation explicitly instead of mislabeling it.
  */
 #include <ArduinoJson.h>
 #include <WebSocketsClient.h>
 #include <WiFi.h>
 #include <BLEDevice.h>
 #include <BLEScan.h>
+#include <mbedtls/base64.h>
 
 const char *WIFI_SSID = "CHANGE_ME";
 const char *WIFI_PASSWORD = "CHANGE_ME";

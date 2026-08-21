@@ -21,7 +21,7 @@ uv run python main.py --host 0.0.0.0 --port 8000 --db .\data\remote_env.sqlite3
 - `consumer` Token：供 Android ZhangVirtualEnv 客户端订阅设备数据；
 - `device` Token：供 ESP32、Linux 等 Collector 上传数据，且必须绑定 `device_id`。
 
-Collector 的应用层 heartbeat 会刷新设备在线状态，并向已认证 Consumer 广播最新设备列表。Android Consumer 每 5 秒发送一次 ping，服务端返回 pong；环境数据仍按 WebSocket `environment_data` 事件实时推送。
+Bluetooth environment data preserves per-device `raw` as Base64-encoded complete ScanRecord bytes when the collector provides them. `rawHex` and `rawLength` are diagnostic companions; manufacturer data alone is not treated as complete RAW. The Android hook decodes `raw` to reconstruct the scan record.
 首次创建消费者 Token：
 
 ```powershell
@@ -38,6 +38,17 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/tokens -ContentTyp
 
 也可以打开 Dashboard，在 **Create token** 区域填写 Device ID 后点击 **Create device token**。
 ESP32 不能使用 Consumer Token。ESP32 配置、局域网地址和随机模拟器说明见 [`esp32/README.md`](esp32/README.md)。
+
+## Bluetooth RAW 广播数据
+
+Bluetooth 设备条目使用以下字段传输原始广播：
+
+- `raw`：完整 ScanRecord 字节的 Base64 编码，Android Hook 按此字段重建 `ScanRecord`；
+- `rawHex`：同一字节序列的 HEX 诊断表示；
+- `rawLength`：原始字节长度；
+- `manufacturerData`、`serviceData`、`serviceUuids`：结构化辅助字段。
+
+`manufacturerData` 不是完整 RAW，不能替代 `raw`。Python `simulated_collector.py` 和随机模拟器会生成完整 RAW 示例。实体 ESP32 只有在 BLE 库能够取得完整原始 AD payload 时才能填写 `raw`；如果只能取得 Manufacturer Data，应明确标记为部分数据。
 
 Raw Token 只在创建/轮换响应中返回；SQLite 仅保存 SHA-256 hash。普通日志只记录 Token
 fingerprint，不记录凭证本身。

@@ -86,7 +86,15 @@ void sendBluetoothData() {
     item["address"] = address;
     item["rssi"] = random(-92, -38);
     item["uuid"] = "0000180d-0000-1000-8000-00805f9b34fb";
-    item["manufacturer_data"] = "0102030405";
+    JsonArray serviceUuids = item["serviceUuids"].to<JsonArray>();
+    serviceUuids.add("0000180d-0000-1000-8000-00805f9b34fb");
+    JsonObject manufacturerData = item["manufacturerData"].to<JsonObject>();
+    manufacturerData["76"] = "0215";
+    JsonObject serviceData = item["serviceData"].to<JsonObject>();
+    serviceData["0000180d-0000-1000-8000-00805f9b34fb"] = "01020304";
+    item["rawHex"] = "0201060AFF4C000215111213141516171819";
+    item["rawLength"] = 18;
+    item["raw"] = "AgEGCv9MAAIVERITFBUWFxgZ";
   }
   sendJson(doc);
 }

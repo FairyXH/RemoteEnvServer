@@ -197,3 +197,31 @@ def test_collector_heartbeat_broadcasts_online_state(tmp_path):
             assert device_list["type"] == "device_list"
             assert device_list["devices"][0]["online"] is True
 
+
+def test_ble_raw_payload_is_stored_and_forwarded_unchanged(tmp_path):
+    with make_client(tmp_path) as client:
+        device_token = create_token(client, kind="device", device_id="esp32-raw", label="raw collector")
+        consumer_token = create_token(client, kind="consumer", label="android")
+        raw = "AgEGCv9MAhUCERITFBUWFxgZ"
+        with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer:
+            auth_collector(collector, device_token, "esp32-raw")
+            collector.receive_json()
+            consumer.send_json({"type": "auth", "role": "consumer", "token": consumer_token})
+            consumer.receive_json()
+            consumer.receive_json()
+            consumer.send_json({"type": "subscribe", "device_id": "esp32-raw", "data_types": ["bluetooth"]})
+            assert consumer.receive_json()["type"] == "subscription_result"
+            collector.send_json({
+                "type": "environment_data",
+                "version": 1,
+                "device_id": "esp32-raw",
+                "data_type": "bluetooth",
+                "timestamp": 1755745200123,
+                "sequence": 1,
+                "data": {"devices": [{"address": "02:00:00:00:00:01", "raw": raw, "rawLength": 18}]},
+            })
+            pushed = consumer.receive_json()
+            assert pushed["data"]["devices"][0]["raw"] == raw
+            cached = client.get("/api/latest-data?device_id=esp32-raw").json()["data"]
+            assert cached[0]["data"]["devices"][0]["raw"] == raw
+
