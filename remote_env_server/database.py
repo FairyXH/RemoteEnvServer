@@ -279,11 +279,20 @@ class Database:
                 "last_seen": row["last_seen"],
                 "last_data": row["last_data"],
                 "data_count": int(row["data_count"] or 0),
+                "last_data_by_type": self._last_data_by_type(row["device_id"]),
                 "role": row["role"],
                 "client": row["role"] == "client",
             }
             for row in rows
         ]
+
+    def _last_data_by_type(self, device_id: str) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT data_type, timestamp FROM latest_data WHERE device_id=?",
+                (device_id,),
+            ).fetchall()
+        return {str(row["data_type"]): int(row["timestamp"]) for row in rows}
 
     def save_latest(self, envelope: dict[str, Any]) -> None:
         import json

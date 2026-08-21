@@ -225,6 +225,32 @@ def test_consumer_ping_replays_latest_subscription(tmp_path):
             assert replay["cached"] is True
 
 
+def test_refresh_subscription_replays_latest_without_replacing_subscription(tmp_path):
+    with make_client(tmp_path) as client:
+        device_token = create_token(client, kind="device", device_id="refresh-device", label="collector")
+        consumer_token = create_token(client, kind="consumer", label="android")
+        with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer:
+            auth_collector(collector, device_token, "refresh-device")
+            collector.receive_json()
+            consumer.send_json({"type": "auth", "role": "consumer", "token": consumer_token})
+            consumer.receive_json()
+            consumer.receive_json()
+            collector.send_json({
+                "type": "environment_data", "version": 1, "device_id": "refresh-device",
+                "data_type": "wifi", "timestamp": 1755745200123, "sequence": 3,
+                "data": {"networks": [{"ssid": "refresh-me"}]},
+            })
+            consumer.send_json({
+                "type": "refresh", "device_id": "refresh-device", "data_types": ["wifi"]
+            })
+            replay = consumer.receive_json()
+            assert replay["type"] == "environment_data"
+            assert replay["sequence"] == 3
+            assert replay["refresh"] is True
+            result = consumer.receive_json()
+            assert result["type"] == "subscription_result"
+
+
 def test_broadcast_does_not_wait_for_slow_consumer(tmp_path):
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="fast-device", label="collector")

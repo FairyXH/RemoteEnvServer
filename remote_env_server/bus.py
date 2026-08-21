@@ -154,7 +154,7 @@ class RemoteBus:
             message_type = message.get("type")
             if message_type == "environment_data":
                 await self.handle_environment_data(session, message)
-            elif message_type in {"subscribe", "unsubscribe"}:
+            elif message_type in {"subscribe", "unsubscribe", "refresh"}:
                 await self.handle_subscription(session, message)
             elif message_type == "heartbeat":
                 await self.handle_heartbeat(session, message)
@@ -222,15 +222,17 @@ class RemoteBus:
             await self.send_error(session.websocket, "invalid_message", str(error), False)
             return
         data_types = set(subscription.data_types)
-        if subscription.type == "subscribe":
+        if subscription.type in {"subscribe", "refresh"}:
             session.subscriptions[subscription.device_id] = data_types
             for payload in self.database.latest_for(subscription.device_id, data_types):
                 payload = dict(payload)
-                payload["cached"] = True
-                await session.websocket.send_json(payload)
+                payload["cached"] = subscription.type != "refresh"
+                payload["refresh"] = subscription.type == "refresh"
+                await self.send_json(session, payload)
         else:
             session.subscriptions.pop(subscription.device_id, None)
-        await session.websocket.send_json(
+        await self.send_json(
+            session,
             {
                 "type": "subscription_result",
                 "success": True,
