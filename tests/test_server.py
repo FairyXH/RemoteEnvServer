@@ -260,6 +260,25 @@ def test_consumer_without_device_metadata_is_listed_as_client(tmp_path):
         assert consumer_device["online"] is False
 
 
+def test_consumer_token_shows_bound_client_online_then_offline(tmp_path):
+    with make_client(tmp_path) as client:
+        token = create_token(client, kind="consumer", label="android")
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({
+                "type": "auth", "role": "consumer", "token": token,
+                "device_id": "android-client-001",
+                "device": {"name": "Android client", "device_type": "android", "capabilities": []},
+            })
+            assert ws.receive_json()["type"] == "auth_result"
+            assert ws.receive_json()["type"] == "device_list"
+            listed = client.get("/api/tokens").json()["tokens"][0]
+            assert listed["device_id"] == "android-client-001"
+            assert client.get("/api/devices").json()["devices"][0]["online"] is True
+        listed = client.get("/api/tokens").json()["tokens"][0]
+        assert listed["device_id"] == "android-client-001"
+        assert client.get("/api/devices").json()["devices"][0]["online"] is False
+
+
 def test_ble_raw_payload_is_stored_and_forwarded_unchanged(tmp_path):
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="esp32-raw", label="raw collector")

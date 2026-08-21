@@ -211,6 +211,14 @@ class Database:
             self._conn.execute("UPDATE tokens SET last_used_at=? WHERE id=?", (used, row["id"]))
             return self._token_from_row(dict(row) | {"last_used_at": used})
 
+    def bind_consumer_device(self, token_id: int, device_id: str) -> None:
+        """Persist the concrete client identity used by a consumer connection."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE tokens SET device_id=? WHERE id=? AND kind='consumer'",
+                (device_id, token_id),
+            )
+
     def upsert_device(self, *, device_id: str, name: str, device_type: str, capabilities: list[str], online: bool, role: str = "collector") -> None:
         import json
 
@@ -235,6 +243,14 @@ class Database:
                 (int(online), now_ms(), now_ms(), device_id),
             )
 
+    def mark_stale_devices_offline(self, timeout_ms: int) -> None:
+        cutoff = now_ms() - timeout_ms
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE devices SET online=0, updated_at=? WHERE online=1 AND (last_seen IS NULL OR last_seen<?)",
+                (now_ms(), cutoff),
+            )
+
     def mark_device_data(self, device_id: str, timestamp: int) -> None:
         with self._lock, self._conn:
             self._conn.execute(
@@ -245,6 +261,7 @@ class Database:
     def list_devices(self) -> list[dict[str, Any]]:
         import json
 
+        self.mark_stale_devices_offline(20_000)
         with self._lock:
             rows = self._conn.execute(
                 """
@@ -373,6 +390,7 @@ class Database:
         }
 
     def stats(self) -> dict[str, int]:
+        self.mark_stale_devices_offline(20_000)
         with self._lock:
             online = self._conn.execute("SELECT COUNT(*) FROM devices WHERE online=1").fetchone()[0]
             total = self._conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0]

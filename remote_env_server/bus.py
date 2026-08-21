@@ -79,7 +79,12 @@ class RemoteBus:
                     self.sessions.discard(session)
                 self.database.close_connection(session.connection_id)
                 if session.device_id:
-                    self.database.set_device_online(session.device_id, False)
+                    async with self._lock:
+                        same_device_active = any(
+                            other.device_id == session.device_id for other in self.sessions
+                        )
+                    if not same_device_active:
+                        self.database.set_device_online(session.device_id, False)
                 if session.role in {"collector", "consumer"} and session.device_id:
                     asyncio.create_task(self.broadcast_device_list())
 
@@ -109,6 +114,7 @@ class RemoteBus:
             device_id = message.device_id or f"consumer-{record.token_id}"
             device = message.device or DeviceRegistration(name=f"Consumer {record.token_id}", device_type="consumer", capabilities=[])
             role = "client"
+            self.database.bind_consumer_device(record.token_id, device_id)
         self.database.upsert_device(
             device_id=device_id,
             name=device.name,
