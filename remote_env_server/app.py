@@ -18,13 +18,18 @@ LOGGER = logging.getLogger("remote_env.api")
 
 DASHBOARD_HTML = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Remote Environment Server</title>
-<style>body{font-family:system-ui;background:#101114;color:#eee;margin:2rem;max-width:1000px}section{background:#1b1d22;border-radius:12px;padding:1rem;margin:1rem 0}pre{white-space:pre-wrap;color:#b9d7ff}button{padding:.5rem .8rem;margin:.2rem}</style></head>
+<style>body{font-family:system-ui;background:#101114;color:#eee;margin:2rem;max-width:1000px}section{background:#1b1d22;border-radius:12px;padding:1rem;margin:1rem 0}pre{white-space:pre-wrap;color:#b9d7ff}button,input{padding:.5rem .8rem;margin:.2rem;border-radius:6px;border:1px solid #555;background:#252830;color:#eee}button{cursor:pointer}</style></head>
 <body><h1>Remote Environment Server</h1><section><h2>Dashboard</h2><pre id="stats">loading...</pre></section>
 <section><h2>Devices</h2><pre id="devices">loading...</pre></section>
-<section><h2>Create token</h2><button onclick="createToken('consumer')">Create consumer token</button><pre id="token"></pre></section>
+<section><h2>Create token</h2>
+<button onclick="createConsumerToken()">Create consumer token</button>
+<div><input id="deviceId" placeholder="Device ID，例如 esp32-001"><input id="deviceLabel" placeholder="Device label"><button onclick="createDeviceToken()">Create device token</button></div>
+<pre id="token"></pre></section>
 <script>
 async function load(){let s=await fetch('/api/dashboard');let d=await s.json();stats.textContent=JSON.stringify(d.stats,null,2);devices.textContent=JSON.stringify(d.devices,null,2)}
-async function createToken(kind){let r=await fetch('/api/tokens',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({kind,label:'dashboard'})});token.textContent=JSON.stringify(await r.json(),null,2);load()}
+async function createToken(body){let r=await fetch('/api/tokens',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});token.textContent=JSON.stringify(await r.json(),null,2);load()}
+function createConsumerToken(){createToken({kind:'consumer',label:'dashboard'})}
+function createDeviceToken(){let id=deviceId.value.trim();if(!id){token.textContent='Device ID is required';return}createToken({kind:'device',device_id:id,label:deviceLabel.value.trim()||id})}
 load();setInterval(load,3000);
 </script></body></html>"""
 

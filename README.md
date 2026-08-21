@@ -16,6 +16,11 @@ uv run python main.py --host 0.0.0.0 --port 8000 --db .\data\remote_env.sqlite3
 
 ## Token
 
+服务端区分两种 Token：
+
+- `consumer` Token：供 Android ZhangVirtualEnv 客户端订阅设备数据；
+- `device` Token：供 ESP32、Linux 等 Collector 上传数据，且必须绑定 `device_id`。
+
 首次创建消费者 Token：
 
 ```powershell
@@ -26,9 +31,12 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/tokens -ContentTyp
 创建设备 Token：
 
 ```powershell
-$body = @{ kind = "device"; device_id = "esp32-001"; label = "ESP32-001" } | ConvertTo-Json
+$body = @{ kind = "device"; device_id = "esp32-sim-001"; label = "ESP32 Simulator" } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/tokens -ContentType 'application/json' -Body $body
 ```
+
+也可以打开 Dashboard，在 **Create token** 区域填写 Device ID 后点击 **Create device token**。
+ESP32 不能使用 Consumer Token。ESP32 配置、局域网地址和随机模拟器说明见 [`esp32/README.md`](esp32/README.md)。
 
 Raw Token 只在创建/轮换响应中返回；SQLite 仅保存 SHA-256 hash。普通日志只记录 Token
 fingerprint，不记录凭证本身。
@@ -44,10 +52,11 @@ RemoteEnvServer/
 │   └── models.py    Pydantic protocol validation
 ├── tests/
 ├── esp32/
+│   ├── remote_env_simulator.ino
+│   └── remote_env_collector.ino
 ├── docs/
 ├── pyproject.toml
 └── main.py
 ```
 
-协议规范位于 Android 工程的 `docs/remote-environment/protocol.md`，服务端配套说明位于
-`docs/protocol.md`。
+协议规范位于 Android 工程的 `docs/remote-environment/protocol.md`，服务端 API 参考见 [`docs/api.md`](docs/api.md)，服务端协议配套说明位于 [`docs/protocol.md`](docs/protocol.md)。

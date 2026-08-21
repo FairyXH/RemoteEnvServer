@@ -34,6 +34,23 @@ def auth_collector(ws, token: str, device_id: str = "esp32-001"):
     assert ws.receive_json()["type"] == "auth_result"
 
 
+def test_dashboard_exposes_device_token_creation_form(tmp_path):
+    with make_client(tmp_path) as client:
+        html = client.get("/").text
+        assert "Create device token" in html
+        assert "deviceId" in html
+
+        response = client.post(
+            "/api/tokens",
+            json={"kind": "device", "device_id": "esp32-sim-001", "label": "simulator"},
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["kind"] == "device"
+        assert body["device_id"] == "esp32-sim-001"
+        assert body["token"].startswith("rev1_")
+
+
 def test_token_is_hashed_and_authentication_is_required(tmp_path):
     with make_client(tmp_path) as client:
         token = create_token(client, kind="consumer", label="android")
