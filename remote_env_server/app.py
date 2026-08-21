@@ -60,6 +60,7 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
     database = Database(data_path)
     bus = RemoteBus(database)
     admin_sessions: dict[str, float] = {}
+    login_failures: dict[str, list[float]] = {}
     session_lock = threading.RLock()
 
     def is_admin(request: Request) -> bool:
@@ -85,6 +86,16 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
         database.close()
 
     app = FastAPI(title="Remote Environment Server", version="0.1.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; frame-ancestors 'none'"
+        return response
 
     @app.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request) -> HTMLResponse:
@@ -112,10 +123,17 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
         return JSONResponse({"ok": True})
 
     @app.post("/admin/login")
-    async def admin_login(request: AdminLoginRequest) -> JSONResponse:
+    async def admin_login(request: AdminLoginRequest, raw_request: Request) -> JSONResponse:
         if not database.has_admin_password():
             raise HTTPException(status_code=409, detail="administrator setup required")
+        client_key = raw_request.client.host if raw_request.client else "unknown"
+        with session_lock:
+            attempts = [stamp for stamp in login_failures.get(client_key, []) if time.time() - stamp < 300]
+            if len(attempts) >= 5:
+                raise HTTPException(status_code=429, detail="too many login attempts")
         if not database.verify_admin_password(request.password):
+            with session_lock:
+                login_failures.setdefault(client_key, []).append(time.time())
             raise HTTPException(status_code=401, detail="invalid administrator password")
         session = secrets.token_urlsafe(32)
         with session_lock:
