@@ -121,11 +121,20 @@ async def send_payload(socket, payload):
             if not response.get("success"):
                 raise RuntimeError(response.get("message", response))
             return response
+        if response.get("type") == "error":
+            raise RuntimeError(
+                f"server rejected {payload['data_type']} sequence={payload['sequence']}: "
+                f"{response.get('code', 'unknown_error')} {response.get('message', '')}".strip()
+            )
 
 
 async def run(server: str, device_id: str, token: str, interval: float) -> None:
     url = normalize_ws_url(server)
-    sequences = {"bluetooth": 0, "wifi": 0, "cell": 0}
+    # The server requires a strictly increasing sequence per (device_id, data_type)
+    # and keeps the latest value across reconnects. Start above any sequence from
+    # an earlier process invocation instead of resetting to 1 on every launch.
+    sequence_seed = int(time.time() * 1000)
+    sequences = {"bluetooth": sequence_seed, "wifi": sequence_seed, "cell": sequence_seed}
     print(f"Connecting to {url} as {device_id} ...")
     while True:
         try:

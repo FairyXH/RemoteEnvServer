@@ -22,6 +22,8 @@ uv run python main.py --host 0.0.0.0 --port 8000 --db .\data\remote_env.sqlite3
 - `device` Token：供 ESP32、Linux 等 Collector 上传数据，且必须绑定 `device_id`。
 
 Bluetooth environment data preserves per-device `raw` as Base64-encoded complete ScanRecord bytes when the collector provides them. `rawHex` and `rawLength` are diagnostic companions; manufacturer data alone is not treated as complete RAW. The Android hook decodes `raw` to reconstruct the scan record.
+
+Collector `sequence` values must increase strictly for each `(device_id, data_type)` pair and are retained in the server's latest-data cache across reconnects. The bundled simulated Collector therefore seeds its counters from the current millisecond timestamp instead of restarting at `1`; if the server rejects a payload, the script now prints the returned error code and message immediately.
 首次创建消费者 Token：
 
 ```powershell
