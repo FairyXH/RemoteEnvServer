@@ -225,7 +225,12 @@ class Database:
         import json
 
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM devices ORDER BY device_id").fetchall()
+            rows = self._conn.execute(
+                """
+                SELECT d.*, (SELECT COUNT(*) FROM latest_data ld WHERE ld.device_id=d.device_id) AS data_count
+                FROM devices d ORDER BY d.device_id
+                """
+            ).fetchall()
         return [
             {
                 "device_id": row["device_id"],
@@ -235,6 +240,7 @@ class Database:
                 "online": bool(row["online"]),
                 "last_seen": row["last_seen"],
                 "last_data": row["last_data"],
+                "data_count": int(row["data_count"] or 0),
             }
             for row in rows
         ]
