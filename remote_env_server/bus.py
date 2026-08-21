@@ -80,7 +80,7 @@ class RemoteBus:
                 self.database.close_connection(session.connection_id)
                 if session.role == "collector" and session.device_id:
                     self.database.set_device_online(session.device_id, False)
-                    await self.broadcast_device_list()
+                    asyncio.create_task(self.broadcast_device_list())
 
     async def authenticate(self, websocket: WebSocket, raw: str) -> Session | None:
         try:
@@ -113,7 +113,6 @@ class RemoteBus:
         await websocket.send_json(
             {"type": "auth_result", "success": True, "role": message.role, "server_time": now_ms()}
         )
-        await self.broadcast_device_list()
         return session
 
     async def receive_loop(self, session: Session) -> None:
@@ -226,7 +225,7 @@ class RemoteBus:
         )
         if session.device_id:
             self.database.set_device_online(session.device_id, True)
-            await self.broadcast_device_list()
+            asyncio.create_task(self.broadcast_device_list())
 
     async def broadcast_environment(self, payload: dict[str, Any]) -> None:
         async with self._lock:
@@ -243,12 +242,10 @@ class RemoteBus:
 
     async def broadcast_device_list(self) -> None:
         async with self._lock:
-            consumers = [session.websocket for session in self.sessions if session.role == "consumer"]
-        for websocket in consumers:
-            try:
-                await self.send_device_list(websocket)
-            except Exception:
-                LOGGER.debug("device list send failed", exc_info=True)
+            consumers = [session for session in self.sessions if session.role == "consumer"]
+        payload = {"type": "device_list", "devices": self.database.list_devices()}
+        for session in consumers:
+            asyncio.create_task(self.send_json(session, payload))
 
     async def send_error(self, websocket: WebSocket, code: str, message: str, retryable: bool) -> None:
         self.metrics["errors"] += 1
