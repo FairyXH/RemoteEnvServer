@@ -21,6 +21,7 @@ uv run python main.py --host 0.0.0.0 --port 8000 --db .\data\remote_env.sqlite3
 - `consumer` Token：供 Android ZhangVirtualEnv 客户端订阅设备数据；
 - `device` Token：供 ESP32、Linux 等 Collector 上传数据，且必须绑定 `device_id`。
 
+Collector 的应用层 heartbeat 会刷新设备在线状态，并向已认证 Consumer 广播最新设备列表。Android Consumer 每 5 秒发送一次 ping，服务端返回 pong；环境数据仍按 WebSocket `environment_data` 事件实时推送。
 首次创建消费者 Token：
 
 ```powershell

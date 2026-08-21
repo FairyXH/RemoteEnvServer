@@ -203,6 +203,7 @@ class RemoteBus:
         )
         if session.device_id:
             self.database.set_device_online(session.device_id, True)
+            await self.broadcast_device_list()
 
     async def broadcast_environment(self, payload: dict[str, Any]) -> None:
         async with self._lock:

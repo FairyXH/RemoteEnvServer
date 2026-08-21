@@ -180,3 +180,20 @@ def test_old_sequence_is_rejected(tmp_path):
             payload["sequence"] = 1
             ws.send_json(payload)
             assert ws.receive_json()["code"] == "sequence_rejected"
+
+
+def test_collector_heartbeat_broadcasts_online_state(tmp_path):
+    with make_client(tmp_path) as client:
+        device_token = create_token(client, kind="device", device_id="esp32-001", label="collector")
+        consumer_token = create_token(client, kind="consumer", label="android")
+        with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer:
+            auth_collector(collector, device_token)
+            collector.receive_json()
+            consumer.send_json({"type": "auth", "role": "consumer", "token": consumer_token})
+            consumer.receive_json()
+            consumer.receive_json()
+            collector.send_json({"type": "heartbeat", "timestamp": 1755745200123})
+            device_list = consumer.receive_json()
+            assert device_list["type"] == "device_list"
+            assert device_list["devices"][0]["online"] is True
+
