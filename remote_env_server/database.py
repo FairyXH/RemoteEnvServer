@@ -96,6 +96,12 @@ class Database:
                     updated_at INTEGER NOT NULL,
                     PRIMARY KEY(device_id, data_type)
                 );
+                CREATE TABLE IF NOT EXISTS data_totals (
+                    device_id TEXT PRIMARY KEY,
+                    upload_count INTEGER NOT NULL DEFAULT 0,
+                    total_bytes INTEGER NOT NULL DEFAULT 0,
+                    last_data_at INTEGER
+                );
                 CREATE TABLE IF NOT EXISTS server_config (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -105,6 +111,14 @@ class Database:
             columns = {row[1] for row in self._conn.execute("PRAGMA table_info(tokens)").fetchall()}
             if "token_value" not in columns:
                 self._conn.execute("ALTER TABLE tokens ADD COLUMN token_value TEXT")
+            self._conn.execute(
+                """
+                INSERT INTO data_totals(device_id,upload_count,total_bytes,last_data_at)
+                SELECT device_id, COUNT(*), COALESCE(SUM(LENGTH(envelope_json)),0), MAX(updated_at)
+                FROM latest_data GROUP BY device_id
+                ON CONFLICT(device_id) DO NOTHING
+                """
+            )
 
     def close(self) -> None:
         with self._lock:
@@ -227,7 +241,8 @@ class Database:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT d.*, (SELECT COUNT(*) FROM latest_data ld WHERE ld.device_id=d.device_id) AS data_count
+                SELECT d.*, (SELECT COUNT(*) FROM latest_data ld WHERE ld.device_id=d.device_id) AS data_count,
+                       EXISTS(SELECT 1 FROM tokens t WHERE t.device_id=d.device_id AND t.kind='consumer' AND t.enabled=1) AS client
                 FROM devices d ORDER BY d.device_id
                 """
             ).fetchall()
@@ -241,6 +256,7 @@ class Database:
                 "last_seen": row["last_seen"],
                 "last_data": row["last_data"],
                 "data_count": int(row["data_count"] or 0),
+                "client": bool(row["client"]),
             }
             for row in rows
         ]
@@ -248,6 +264,7 @@ class Database:
     def save_latest(self, envelope: dict[str, Any]) -> None:
         import json
 
+        encoded = json.dumps(envelope, separators=(",", ":"))
         with self._lock, self._conn:
             self._conn.execute(
                 """
@@ -264,9 +281,20 @@ class Database:
                     envelope["version"],
                     envelope["timestamp"],
                     envelope["sequence"],
-                    json.dumps(envelope, separators=(",", ":")),
+                    encoded,
                     now_ms(),
                 ),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO data_totals(device_id,upload_count,total_bytes,last_data_at)
+                VALUES (?,1,?,?)
+                ON CONFLICT(device_id) DO UPDATE SET
+                  upload_count=upload_count+1,
+                  total_bytes=total_bytes+excluded.total_bytes,
+                  last_data_at=excluded.last_data_at
+                """,
+                (envelope["device_id"], len(encoded.encode("utf-8")), now_ms()),
             )
 
     def latest_for(self, device_id: str, data_types: set[str] | None = None) -> list[dict[str, Any]]:
@@ -322,6 +350,20 @@ class Database:
                     "SELECT envelope_json FROM latest_data ORDER BY device_id, data_type"
                 ).fetchall()
         return [json.loads(row["envelope_json"]) for row in rows]
+
+    def data_summary(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT device_id,upload_count,total_bytes,last_data_at FROM data_totals ORDER BY device_id"
+            ).fetchall()
+        return {
+            row["device_id"]: {
+                "upload_count": int(row["upload_count"] or 0),
+                "total_bytes": int(row["total_bytes"] or 0),
+                "last_data_at": row["last_data_at"],
+            }
+            for row in rows
+        }
 
     def stats(self) -> dict[str, int]:
         with self._lock:

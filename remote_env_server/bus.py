@@ -108,12 +108,28 @@ class RemoteBus:
                 capabilities=message.device.capabilities,
                 online=True,
             )
+        elif message.device is not None and message.device_id:
+            self.database.upsert_device(
+                device_id=message.device_id,
+                name=message.device.name,
+                device_type=message.device.device_type,
+                capabilities=message.device.capabilities,
+                online=True,
+            )
         connection_id = self.database.record_connection(message.role, message.device_id, str(websocket.client))
         session = Session(websocket, message.role, message.device_id, record.token_id, connection_id)
         await websocket.send_json(
             {"type": "auth_result", "success": True, "role": message.role, "server_time": now_ms()}
         )
         return session
+
+    async def handle_ping(self, session: Session) -> None:
+        await self.send_json(session, {"type": "pong", "server_time": now_ms()})
+        if session.role == "consumer":
+            await self.send_latest_subscriptions(session)
+        if session.device_id:
+            self.database.set_device_online(session.device_id, True)
+            asyncio.create_task(self.broadcast_device_list())
 
     async def receive_loop(self, session: Session) -> None:
         while True:
@@ -136,9 +152,7 @@ class RemoteBus:
             elif message_type == "heartbeat":
                 await self.handle_heartbeat(session, message)
             elif message_type == "ping":
-                await session.websocket.send_json({"type": "pong", "server_time": now_ms()})
-                if session.role == "consumer":
-                    await self.send_latest_subscriptions(session)
+                await self.handle_ping(session)
             else:
                 await self.send_error(session.websocket, "invalid_message", "unsupported message type", True)
 

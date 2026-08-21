@@ -67,15 +67,15 @@ def test_device_crud_and_latest_data_api(tmp_path):
         )
         assert updated.status_code == 200
         assert client.get("/api/devices").json()["devices"][0]["name"] == "Updated"
-        assert client.get("/api/latest-data").json()["data"] == []
+        assert client.get("/api/dashboard").json()["data_summary"] == {}
         assert client.delete("/api/devices/manual-001").status_code == 200
 
 
 def test_dashboard_exposes_device_token_creation_form(tmp_path):
     with make_client(tmp_path) as client:
         html = client.get("/").text
-        assert "创建 Device Token" in html
-        assert "deviceFilter" in html
+        assert "创建 Device Token" not in html
+        assert "创建客户端 Token" in html
 
         response = client.post(
             "/api/tokens",
