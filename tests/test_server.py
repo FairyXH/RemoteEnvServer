@@ -177,6 +177,7 @@ def test_old_sequence_is_rejected(tmp_path):
                 "data": {},
             }
             ws.send_json(payload)
+            assert ws.receive_json()["type"] == "data_result"
             payload["sequence"] = 1
             ws.send_json(payload)
             assert ws.receive_json()["code"] == "sequence_rejected"

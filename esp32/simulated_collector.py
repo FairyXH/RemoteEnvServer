@@ -8,6 +8,7 @@ flashing a physical ESP32.
 from __future__ import annotations
 
 import asyncio
+import argparse
 import base64
 import json
 import random
@@ -112,6 +113,16 @@ def random_cell() -> dict:
     return {"raw": "simulated-cell-scan", "entries": entries}
 
 
+async def send_payload(socket, payload):
+    await socket.send(json.dumps(payload, separators=(",", ":")))
+    while True:
+        response = json.loads(await asyncio.wait_for(socket.recv(), timeout=5))
+        if response.get("type") == "data_result" and response.get("sequence") == payload["sequence"]:
+            if not response.get("success"):
+                raise RuntimeError(response.get("message", response))
+            return response
+
+
 async def run(server: str, device_id: str, token: str, interval: float) -> None:
     url = normalize_ws_url(server)
     sequences = {"bluetooth": 0, "wifi": 0, "cell": 0}
@@ -138,7 +149,7 @@ async def run(server: str, device_id: str, token: str, interval: float) -> None:
                     ):
                         sequences[data_type] += 1
                         payload = envelope(device_id, data_type, sequences[data_type], generator())
-                        await socket.send(json.dumps(payload, separators=(",", ":")))
+                        await send_payload(socket, payload)
                     print(
                         f"uploaded bluetooth={sequences['bluetooth']} "
                         f"wifi={sequences['wifi']} cell={sequences['cell']}"
@@ -149,20 +160,25 @@ async def run(server: str, device_id: str, token: str, interval: float) -> None:
         except websockets.exceptions.ConnectionClosed as error:
             print(f"Connection closed ({error}); reconnecting in 3 seconds...")
             await asyncio.sleep(3)
-        except (TimeoutError, OSError) as error:
-            print(f"Connection error ({error}); reconnecting in 3 seconds...")
+        except (TimeoutError, OSError, RuntimeError) as error:
+            print(f"Upload failed ({error}); reconnecting in 3 seconds...")
             await asyncio.sleep(3)
 
 
 def main() -> None:
-    print("RemoteEnvServer simulated ESP32 Collector")
-    server = input("Server WebSocket/HTTP URL [ws://127.0.0.1:8000/ws]: ").strip() or "ws://127.0.0.1:8000/ws"
-    device_id = input("Device ID [esp32-sim-001]: ").strip() or "esp32-sim-001"
-    token = input("Device Token: ").strip()
+    print("RemoteEnvServer simulated Collector")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--server", default=None)
+    parser.add_argument("--device-id", default=None)
+    parser.add_argument("--token", default=None)
+    parser.add_argument("--interval", type=float, default=None)
+    args = parser.parse_args()
+    server = args.server or input("Server WebSocket/HTTP URL [ws://127.0.0.1:8000/ws]: ").strip() or "ws://127.0.0.1:8000/ws"
+    device_id = args.device_id or input("Device ID [collector-sim-001]: ").strip() or "collector-sim-001"
+    token = args.token or input("Device Token: ").strip()
     if not token:
         raise SystemExit("Device Token is required")
-    interval_text = input("Upload interval seconds [3]: ").strip() or "3"
-    interval = max(0.5, float(interval_text))
+    interval = max(0.5, args.interval if args.interval is not None else float(input("Upload interval seconds [3]: ").strip() or "3"))
     try:
         asyncio.run(run(server, device_id, token, interval))
     except KeyboardInterrupt:

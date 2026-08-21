@@ -179,6 +179,10 @@ class RemoteBus:
         self.database.save_latest(payload)
         self.database.mark_device_data(envelope.device_id, envelope.timestamp)
         self.metrics["data_messages"] += 1
+        await self.send_json(session, {
+            "type": "data_result", "success": True, "device_id": envelope.device_id,
+            "data_type": envelope.data_type, "sequence": envelope.sequence,
+        })
         await self.broadcast_environment(payload)
 
     async def send_json(self, session: Session, payload: dict[str, Any]) -> bool:
