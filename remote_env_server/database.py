@@ -6,12 +6,14 @@ import secrets
 import sqlite3
 import threading
 import time
+import base64
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 
 TOKEN_PREFIX = "rev1_"
+ADMIN_PASSWORD_KEY = "admin_password_hash"
 
 
 def now_ms() -> int:
@@ -107,6 +109,34 @@ class Database:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    def has_admin_password(self) -> bool:
+        with self._lock:
+            row = self._conn.execute("SELECT 1 FROM server_config WHERE key=?", (ADMIN_PASSWORD_KEY,)).fetchone()
+        return row is not None
+
+    def set_admin_password(self, password: str) -> None:
+        salt = secrets.token_bytes(16)
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 240_000)
+        value = base64.urlsafe_b64encode(salt + digest).decode("ascii")
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO server_config(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (ADMIN_PASSWORD_KEY, value),
+            )
+
+    def verify_admin_password(self, password: str) -> bool:
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM server_config WHERE key=?", (ADMIN_PASSWORD_KEY,)).fetchone()
+        if row is None:
+            return False
+        try:
+            encoded = base64.urlsafe_b64decode(row["value"].encode("ascii"))
+            salt, expected = encoded[:16], encoded[16:]
+            actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 240_000)
+            return hmac.compare_digest(actual, expected)
+        except (ValueError, TypeError):
+            return False
 
     def create_token(self, *, kind: str, device_id: str | None, label: str) -> tuple[TokenRecord, str]:
         raw = TOKEN_PREFIX + secrets.token_urlsafe(32)

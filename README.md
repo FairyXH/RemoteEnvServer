@@ -59,4 +59,15 @@ RemoteEnvServer/
 └── main.py
 ```
 
+管理员登录后：
+
+- `/api/dashboard`
+- `/api/devices`
+- `/api/latest-data`
+- `/api/tokens`
+- `/api/devices/*`
+- `/api/tokens/*`
+
+才允许访问。`/healthz`、`/admin/status`、WebSocket `/ws` 和管理员登录/设置接口不需要管理会话。
+
 协议规范位于 Android 工程的 `docs/remote-environment/protocol.md`，服务端 API 参考见 [`docs/api.md`](docs/api.md)，服务端协议配套说明位于 [`docs/protocol.md`](docs/protocol.md)。

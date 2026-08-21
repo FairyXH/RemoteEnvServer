@@ -2,20 +2,25 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
+import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from .bus import RemoteBus
 from .database import Database
-from .models import DeviceCreateRequest, DeviceUpdateRequest, TokenCreateRequest, TokenToggleRequest
+from .models import AdminLoginRequest, AdminSetupRequest, DeviceCreateRequest, DeviceUpdateRequest, TokenCreateRequest, TokenToggleRequest
 
 LOGGER = logging.getLogger("remote_env.api")
 
 
+ADMIN_SETUP_HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>设置管理员密码</title><style>body{font-family:system-ui;background:#0b0d11;color:#eef1f7;display:grid;place-items:center;height:100vh}.card{background:#1c2330;padding:28px;border-radius:18px;width:min(90vw,420px)}input,button{display:block;width:100%;box-sizing:border-box;margin:10px 0;padding:12px;border-radius:8px;border:1px solid #46536a;background:#10151f;color:#fff}button{background:#3478e5;cursor:pointer}</style><div class="card"><h1>首次设置管理员密码</h1><p>密码至少 12 个字符。服务端只保存 PBKDF2 派生值。</p><input id="p" type="password" placeholder="管理员密码"><input id="q" type="password" placeholder="确认密码"><button onclick="setup()">设置并进入</button><pre id="e"></pre></div><script>async function setup(){let r=await fetch('/admin/setup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:p.value,password_confirm:q.value})});if(r.ok)location.reload();else e.textContent=(await r.json()).detail}</script>"""
+ADMIN_LOGIN_HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>管理员登录</title><style>body{font-family:system-ui;background:#0b0d11;color:#eef1f7;display:grid;place-items:center;height:100vh}.card{background:#1c2330;padding:28px;border-radius:18px;width:min(90vw,420px)}input,button{display:block;width:100%;box-sizing:border-box;margin:10px 0;padding:12px;border-radius:8px;border:1px solid #46536a;background:#10151f;color:#fff}button{background:#3478e5;cursor:pointer}</style><div class="card"><h1>管理员登录</h1><input id="p" type="password" placeholder="管理员密码"><button onclick="login()">登录</button><pre id="e"></pre></div><script>async function login(){let r=await fetch('/admin/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:p.value})});if(r.ok)location.reload();else e.textContent=(await r.json()).detail}</script>"""
 DASHBOARD_HTML = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>远程环境管理器</title>
 <style>
@@ -33,8 +38,9 @@ function metric(label,value){return `<div class="card"><div class="muted">${labe
 async function load(){let d=await json('/api/dashboard');let s=d.stats; $('metrics').innerHTML=metric('设备总数',s.devices)+metric('在线设备',s.online_devices)+metric('数据类型缓存',s.latest_data)+metric('实时数据消息',s.data_messages)+metric('错误数',s.errors);renderDevices(d.devices);renderFilter(d.devices);await loadTokens();await loadData()}
 function renderFilter(ds){let f=$('deviceFilter'),old=f.value;f.innerHTML='<option value="">全部设备</option>'+ds.map(x=>`<option value="${esc(x.device_id)}">${esc(x.name||x.device_id)}</option>`).join('');f.value=old}
 function renderDevices(ds){$('devices').innerHTML=ds.length?ds.map(d=>`<article class="card"><h3>${esc(d.name||d.device_id)}</h3><div class="muted">${esc(d.device_id)} · ${esc(d.device_type)}</div><p class="${d.online?'online':'offline'}">● ${d.online?'在线':'离线'}</p><div>${(d.capabilities||[]).map(x=>`<span class="pill">${esc(x)}</span>`).join('')}</div><div class="muted">最后数据：${esc(d.last_data||'暂无')}</div><div class="device-actions"><button onclick='editDevice(${JSON.stringify(d)})'>编辑</button><button onclick='deleteDevice(${JSON.stringify(d.device_id)})'>删除</button></div></article>`).join(''):'<div class="card empty">暂无设备</div>'}
-async function loadTokens(){let d=await json('/api/tokens');$('tokens').innerHTML=d.tokens.length?d.tokens.map(t=>`<article class="card"><h3>${esc(t.label||t.kind)}</h3><div class="muted">${esc(t.kind)} ${t.device_id?'· '+esc(t.device_id):''}</div><p class="token">${esc(t.token_value||'')}</p><p>${t.enabled?'<span class="online">启用</span>':'<span class="offline">禁用</span>'} · 最后使用：${esc(t.last_used_at||'暂无')}</p><div class="device-actions"><button onclick="toggleToken(${t.id},${!t.enabled})">${t.enabled?'禁用':'启用'}</button><button onclick="revokeToken(${t.id})">撤销</button><button onclick="deleteToken(${t.id})">删除</button></div></article>`).join(''):'<div class="card empty">暂无 Token</div>'}
-async function loadData(){let q=$('deviceFilter').value?('?device_id='+encodeURIComponent($('deviceFilter').value)):'',d=await json('/api/latest-data'+q);$('dataPanel').innerHTML=d.data.length?d.data.map(renderData).join(''):'<div class="card empty">暂无实时数据</div>'}
+async function copyToken(value, button){try{await navigator.clipboard.writeText(value);let old=button.textContent;button.textContent='已复制';setTimeout(()=>button.textContent=old,1200)}catch(e){prompt('复制 Token：',value)}}
+async function loadTokens(){let d=await json('/api/tokens');$('tokens').innerHTML=d.tokens.length?d.tokens.map(t=>`<article class="card"><h3>${esc(t.label||t.kind)}</h3><div class="muted">${esc(t.kind)} ${t.device_id?'· '+esc(t.device_id):''}</div><p class="token">${esc(t.token_value||'')}</p><div class="device-actions"><button onclick="copyToken(${JSON.stringify(t.token_value||'')},this)">复制 Token</button><button onclick="toggleToken(${t.id},${!t.enabled})">${t.enabled?'禁用':'启用'}</button><button onclick="revokeToken(${t.id})">撤销</button><button onclick="deleteToken(${t.id})">删除</button></div></article>`).join(''):'<div class="card empty">暂无 Token</div>'}
+async function loadData(){let q=$('deviceFilter').value?('?device_id='+encodeURIComponent($('deviceFilter').value)):'',d=await json('/api/latest-data'+q);let grouped={};d.data.forEach(x=>(grouped[x.device_id]??=[]).push(x));$('dataPanel').innerHTML=Object.keys(grouped).length?Object.entries(grouped).map(([deviceId,items])=>`<article class="card"><h2>${esc(deviceId)}</h2>${items.map(renderData).join('')}</article>`).join(''):'<div class="card empty">暂无实时数据</div>'}
 function renderData(x){let arr=x.data?.devices||x.data?.networks||x.data?.entries||[];let title=x.data_type==='bluetooth'?'Bluetooth':x.data_type==='wifi'?'WiFi':x.data_type==='cell'?'Cell':x.data_type;let rows=arr.slice(0,12).map((v,i)=>`<div class="data-row"><b>#${i+1}</b> ${Object.entries(v).filter(([k])=>k!=='raw').map(([k,val])=>`<span class="pill">${esc(k)}: ${esc(val)}</span>`).join('')}</div>`).join('');return `<article class="card"><h3>${esc(title)}</h3><div class="muted">设备：${esc(x.device_id)} · Sequence ${esc(x.sequence)} · ${new Date(x.timestamp).toLocaleString()}</div><p>${arr.length} 条记录</p>${rows||'<div class="empty">该数据类型暂无条目</div>'}</article>`}
 function openDeviceForm(d={}){$('modal').innerHTML=`<div class="card"><h2>${d.device_id?'编辑设备':'新增设备'}</h2><div class="toolbar"><input id="fId" placeholder="Device ID" value="${esc(d.device_id||'')}" ${d.device_id?'readonly':''}><input id="fName" placeholder="设备名称" value="${esc(d.name||'')}"><input id="fType" placeholder="设备类型" value="${esc(d.device_type||'esp32')}"><input id="fCaps" placeholder="能力，逗号分隔" value="${esc((d.capabilities||[]).join(','))}"><button class="primary" onclick="saveDevice('${esc(d.device_id||'')}')">保存</button><button onclick="$('modal').innerHTML=''">取消</button></div></div>`}
 function editDevice(d){openDeviceForm(d)}
@@ -53,6 +59,23 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
     data_path = Path(database_path or os.environ.get("REMOTE_ENV_DB", "./data/remote_env.sqlite3"))
     database = Database(data_path)
     bus = RemoteBus(database)
+    admin_sessions: dict[str, float] = {}
+    session_lock = threading.RLock()
+
+    def is_admin(request: Request) -> bool:
+        session = request.cookies.get("remote_admin_session")
+        if not session:
+            return False
+        with session_lock:
+            expires = admin_sessions.get(session)
+            if expires is None or expires < time.time():
+                admin_sessions.pop(session, None)
+                return False
+        return True
+
+    def require_admin(request: Request) -> None:
+        if not is_admin(request):
+            raise HTTPException(status_code=401, detail="administrator login required")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -64,55 +87,105 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="Remote Environment Server", version="0.1.0", lifespan=lifespan)
 
     @app.get("/", response_class=HTMLResponse)
-    async def dashboard() -> str:
-        return DASHBOARD_HTML
+    async def dashboard(request: Request) -> HTMLResponse:
+        if not database.has_admin_password():
+            return HTMLResponse(ADMIN_SETUP_HTML)
+        if not is_admin(request):
+            return HTMLResponse(ADMIN_LOGIN_HTML)
+        return HTMLResponse(DASHBOARD_HTML)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
         return {"ok": True, "stats": database.stats()}
 
+    @app.get("/admin/status")
+    async def admin_status() -> dict[str, bool]:
+        return {"configured": database.has_admin_password()}
+
+    @app.post("/admin/setup")
+    async def admin_setup(request: AdminSetupRequest) -> JSONResponse:
+        if database.has_admin_password():
+            raise HTTPException(status_code=409, detail="administrator password already configured")
+        if request.password != request.password_confirm:
+            raise HTTPException(status_code=422, detail="passwords do not match")
+        database.set_admin_password(request.password)
+        return JSONResponse({"ok": True})
+
+    @app.post("/admin/login")
+    async def admin_login(request: AdminLoginRequest) -> JSONResponse:
+        if not database.has_admin_password():
+            raise HTTPException(status_code=409, detail="administrator setup required")
+        if not database.verify_admin_password(request.password):
+            raise HTTPException(status_code=401, detail="invalid administrator password")
+        session = secrets.token_urlsafe(32)
+        with session_lock:
+            admin_sessions[session] = time.time() + 8 * 60 * 60
+        response = JSONResponse({"ok": True})
+        response.set_cookie("remote_admin_session", session, max_age=8 * 60 * 60, httponly=True, samesite="strict", secure=False, path="/")
+        return response
+
+    @app.post("/admin/logout")
+    async def admin_logout(request: Request) -> JSONResponse:
+        session = request.cookies.get("remote_admin_session")
+        with session_lock:
+            admin_sessions.pop(session, None)
+        response = JSONResponse({"ok": True})
+        response.delete_cookie("remote_admin_session", path="/")
+        return response
+
+    @app.get("/admin/me")
+    async def admin_me(request: Request) -> dict[str, bool]:
+        return {"authenticated": is_admin(request), "configured": database.has_admin_password()}
+
     @app.get("/api/dashboard")
-    async def dashboard_data() -> dict[str, Any]:
+    async def dashboard_data(request: Request) -> dict[str, Any]:
+        require_admin(request)
         return {"stats": {**database.stats(), **bus.metrics}, "devices": database.list_devices()}
 
     @app.get("/api/devices")
-    async def devices() -> dict[str, Any]:
+    async def devices(request: Request) -> dict[str, Any]:
+        require_admin(request)
         return {"devices": database.list_devices()}
 
     @app.post("/api/devices")
-    async def create_device(request: DeviceCreateRequest) -> dict[str, Any]:
+    async def create_device(request: Request, payload: DeviceCreateRequest) -> dict[str, Any]:
+        require_admin(request)
         database.upsert_device(
-            device_id=request.device_id,
-            name=request.name,
-            device_type=request.device_type,
-            capabilities=request.capabilities,
+            device_id=payload.device_id,
+            name=payload.name,
+            device_type=payload.device_type,
+            capabilities=payload.capabilities,
             online=False,
         )
-        return {"ok": True, "device_id": request.device_id}
+        return {"ok": True, "device_id": payload.device_id}
 
     @app.put("/api/devices/{device_id}")
-    async def update_device(device_id: str, request: DeviceUpdateRequest) -> dict[str, Any]:
+    async def update_device(device_id: str, request: Request, payload: DeviceUpdateRequest) -> dict[str, Any]:
+        require_admin(request)
         if not any(item["device_id"] == device_id for item in database.list_devices()):
             raise HTTPException(status_code=404, detail="device not found")
         database.update_device(
             device_id,
-            name=request.name,
-            device_type=request.device_type,
-            capabilities=request.capabilities,
+            name=payload.name,
+            device_type=payload.device_type,
+            capabilities=payload.capabilities,
         )
         return {"ok": True, "device_id": device_id}
 
     @app.delete("/api/devices/{device_id}")
-    async def delete_device(device_id: str) -> dict[str, Any]:
+    async def delete_device(device_id: str, request: Request) -> dict[str, Any]:
+        require_admin(request)
         database.delete_device(device_id)
         return {"ok": True, "device_id": device_id}
 
     @app.get("/api/latest-data")
-    async def latest_data(device_id: str | None = None) -> dict[str, Any]:
+    async def latest_data(request: Request, device_id: str | None = None) -> dict[str, Any]:
+        require_admin(request)
         return {"data": database.list_latest_data(device_id)}
 
     @app.get("/api/tokens")
-    async def tokens() -> dict[str, Any]:
+    async def tokens(request: Request) -> dict[str, Any]:
+        require_admin(request)
         return {
             "tokens": [
                 {
@@ -130,13 +203,14 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/tokens")
-    async def create_token(request: TokenCreateRequest) -> dict[str, Any]:
-        if request.kind == "device" and not request.device_id:
+    async def create_token(request: Request, payload: TokenCreateRequest) -> dict[str, Any]:
+        require_admin(request)
+        if payload.kind == "device" and not payload.device_id:
             raise HTTPException(status_code=422, detail="device_id is required for device tokens")
         record, raw = database.create_token(
-            kind=request.kind,
-            device_id=request.device_id,
-            label=request.label,
+            kind=payload.kind,
+            device_id=payload.device_id,
+            label=payload.label,
         )
         # Raw token is returned exactly once to the explicit management action.
         return {
@@ -148,16 +222,18 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/tokens/{token_id}/enabled")
-    async def toggle_token(token_id: int, request: TokenToggleRequest) -> dict[str, Any]:
+    async def toggle_token(token_id: int, request: Request, payload: TokenToggleRequest) -> dict[str, Any]:
+        require_admin(request)
         try:
             database.get_token(token_id)
         except KeyError:
             raise HTTPException(status_code=404, detail="token not found")
-        database.set_token_enabled(token_id, request.enabled)
+        database.set_token_enabled(token_id, payload.enabled)
         return {"ok": True}
 
     @app.post("/api/tokens/{token_id}/revoke")
-    async def revoke_token(token_id: int) -> dict[str, Any]:
+    async def revoke_token(token_id: int, request: Request) -> dict[str, Any]:
+        require_admin(request)
         try:
             database.get_token(token_id)
         except KeyError:
@@ -166,7 +242,8 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.delete("/api/tokens/{token_id}")
-    async def delete_token(token_id: int) -> dict[str, Any]:
+    async def delete_token(token_id: int, request: Request) -> dict[str, Any]:
+        require_admin(request)
         database.delete_token(token_id)
         return {"ok": True}
 

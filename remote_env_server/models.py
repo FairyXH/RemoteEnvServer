@@ -86,6 +86,15 @@ class TokenCreateRequest(BaseModel):
     label: str = Field(default="", max_length=128)
 
 
+class AdminLoginRequest(BaseModel):
+    password: str = Field(min_length=12, max_length=256)
+
+
+class AdminSetupRequest(BaseModel):
+    password: str = Field(min_length=12, max_length=256)
+    password_confirm: str = Field(min_length=12, max_length=256)
+
+
 class DeviceUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

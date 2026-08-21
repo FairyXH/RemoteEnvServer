@@ -5,6 +5,8 @@ from remote_env_server.app import create_app
 
 def test_device_token_can_authenticate_and_upload_data(tmp_path):
     with TestClient(create_app(database_path=tmp_path / "test.sqlite3")) as client:
+        assert client.post("/admin/setup", json={"password": "test-password-123", "password_confirm": "test-password-123"}).status_code == 200
+        assert client.post("/admin/login", json={"password": "test-password-123"}).status_code == 200
         created = client.post(
             "/api/tokens",
             json={"kind": "device", "device_id": "esp32-sim-001", "label": "simulator"},

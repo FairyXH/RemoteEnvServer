@@ -8,7 +8,12 @@ from remote_env_server.app import create_app
 
 
 def make_client(tmp_path):
-    return TestClient(create_app(database_path=tmp_path / "test.sqlite3"))
+    client = TestClient(create_app(database_path=tmp_path / "test.sqlite3"))
+    setup = client.post("/admin/setup", json={"password": "test-password-123", "password_confirm": "test-password-123"})
+    assert setup.status_code == 200
+    login = client.post("/admin/login", json={"password": "test-password-123"})
+    assert login.status_code == 200
+    return client
 
 
 def create_token(client: TestClient, **payload) -> str:
@@ -32,6 +37,21 @@ def auth_collector(ws, token: str, device_id: str = "esp32-001"):
         }
     )
     assert ws.receive_json()["type"] == "auth_result"
+
+
+def test_admin_setup_login_and_protected_api(tmp_path):
+    client = TestClient(create_app(database_path=tmp_path / "auth.sqlite3"))
+    assert client.get("/").status_code == 200
+    assert "首次设置管理员密码" in client.get("/").text
+    assert client.get("/api/tokens").status_code == 401
+    assert client.post("/admin/setup", json={"password": "short", "password_confirm": "short"}).status_code == 422
+    assert client.post("/admin/setup", json={"password": "secure-password-123", "password_confirm": "secure-password-123"}).status_code == 200
+    assert client.post("/admin/setup", json={"password": "another-secure-password", "password_confirm": "another-secure-password"}).status_code == 409
+    assert client.post("/admin/login", json={"password": "wrong-password"}).status_code == 401
+    assert client.post("/admin/login", json={"password": "secure-password-123"}).status_code == 200
+    assert client.get("/api/tokens").status_code == 200
+    assert client.post("/admin/logout").status_code == 200
+    assert client.get("/api/tokens").status_code == 401
 
 
 def test_device_crud_and_latest_data_api(tmp_path):
