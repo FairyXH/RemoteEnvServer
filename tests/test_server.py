@@ -137,7 +137,10 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "chartLegend" in html
         assert "chartTooltip" in html
         assert "showChartTooltip" in html
-        assert "chartDeviceSummary" in html
+        assert "loadData();" in html
+        assert "previousIds=new Set(chartDeviceIds)" in html
+        assert "chartPending=new Set([...chartPending]" in html
+        assert "chartSelected=new Set([...chartSelected]" in html
 
 
 def test_device_crud_and_latest_data_api(tmp_path):
