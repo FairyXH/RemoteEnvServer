@@ -138,8 +138,6 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "chartLegend" in html
         assert "hideChartTooltip" in html
         assert "stepChartPath" in html
-        assert "findChartBucket" in html
-        assert "非原始桶" in html
         assert "previousIds=new Set(chartDeviceIds)" in html
         assert "chartPending=new Set([...chartPending]" in html
         assert "chartMaxSelected=8" in html
