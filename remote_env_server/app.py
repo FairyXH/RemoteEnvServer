@@ -331,19 +331,24 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
             ids = [int(value) for value in payload.ids]
         except (TypeError, ValueError):
             raise HTTPException(status_code=422, detail="ids must contain integer token IDs")
+        records = []
+        for token_id in ids:
+            try:
+                records.append(database.get_token(token_id))
+            except KeyError:
+                raise HTTPException(status_code=404, detail="token not found")
         if payload.action == "authorize":
             known = {d["device_id"] for d in database.list_devices() if d["role"] == "collector"}
             unknown = sorted(set(payload.device_ids) - known)
             if unknown or (payload.allow_all and payload.device_ids):
                 raise HTTPException(status_code=422, detail="invalid authorization selection")
+            if any(record.token_kind != "consumer" for record in records):
+                raise HTTPException(status_code=422, detail="authorize requires consumer tokens")
             for token_id in ids:
-                if database.get_token(token_id).token_kind != "consumer":
-                    raise HTTPException(status_code=422, detail="authorize requires consumer tokens")
                 database.set_consumer_access(token_id, allow_all=payload.allow_all, device_ids=payload.device_ids)
         else:
             enabled = payload.action == "enable"
             for token_id in ids:
-                database.get_token(token_id)
                 if payload.action == "delete":
                     database.delete_token(token_id)
                     await bus.invalidate_token(token_id, reason="token deleted")
@@ -373,6 +378,8 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail="items must contain 1..500 devices")
         normalized_items: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
+        existing_ids = {item["device_id"] for item in database.list_devices()}
+        existing_ids.update(token.device_id for token in database.list_tokens() if token.device_id)
         for item in items:
             if not isinstance(item, dict) or item.get("role") not in {"collector", "client"}:
                 raise HTTPException(status_code=422, detail="invalid batch device")
@@ -391,6 +398,8 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
             device_id = device_id.strip()
             if device_id in seen_ids:
                 raise HTTPException(status_code=409, detail="duplicate device_id in batch")
+            if device_id in existing_ids:
+                raise HTTPException(status_code=409, detail="device_id already exists")
             seen_ids.add(device_id)
             normalized_items.append({
                 **item,

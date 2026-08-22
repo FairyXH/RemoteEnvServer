@@ -99,3 +99,42 @@ def test_deleting_device_invalidates_active_collector_session(tmp_path):
             assert disconnect.code == 4001
         else:
             raise AssertionError("deleted device session remained connected")
+
+
+def test_batch_actions_validate_all_ids_before_mutating(tmp_path):
+    client = admin_client(tmp_path)
+    first = client.post("/api/tokens", json={"kind": "consumer", "label": "first"}).json()
+    second = client.post("/api/tokens", json={"kind": "consumer", "label": "second"}).json()
+    first_id = first["id"]
+    second_id = second["id"]
+
+    response = client.post("/api/tokens/batch", json={"ids": [first_id, 999999], "action": "disable"})
+
+    assert response.status_code == 404
+    listed = {item["id"]: item for item in client.get("/api/tokens").json()["tokens"]}
+    assert listed[first_id]["enabled"] is True
+    assert listed[second_id]["enabled"] is True
+
+
+def test_batch_devices_reject_existing_id_without_partial_creation(tmp_path):
+    client = admin_client(tmp_path)
+    existing = "loadtest-existing-device"
+    assert client.post(
+        "/api/tokens", json={"kind": "device", "device_id": existing, "label": "existing"}
+    ).status_code == 200
+    assert client.post(
+        "/api/devices", json={"device_id": existing, "name": "existing", "device_type": "test"}
+    ).status_code == 200
+
+    response = client.post(
+        "/api/devices/batch",
+        json={
+            "items": [
+                {"role": "collector", "device_id": "loadtest-before-existing", "name": "before", "device_type": "test"},
+                {"role": "collector", "device_id": existing, "name": "duplicate", "device_type": "test"},
+            ]
+        },
+    )
+
+    assert response.status_code == 409
+    assert client.get("/api/devices?q=loadtest-before-existing").json()["pagination"]["total"] == 0

@@ -8,6 +8,8 @@
   - batch 设备拒绝 null、超长/错误类型字段和同批重复 `device_id`。
   - batch Token 的非整数 ID 返回 422，不再 500。
   - 删除设备后，活跃 Collector WebSocket 以 4001 关闭，不能继续上传。
+  - Token 批量请求包含不存在 ID 时整体返回 404，已有 Token 不被部分禁用。
+  - 批量设备包含已存在 ID 时整体返回 409，前置设备不被部分创建。
 - `tests/security/test_auth_security.py`
   - `X-Forwarded-For` 不能绕过本地登录失败计数。
   - Bearer 和 query 参数不能替代管理员 Cookie。
