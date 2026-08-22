@@ -116,4 +116,16 @@ class TokenToggleRequest(BaseModel):
     enabled: bool
 
 
+class TokenAccessRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    allow_all: bool = False
+    device_ids: list[str] = Field(default_factory=list, max_length=1000)
+
+    @field_validator("device_ids")
+    @classmethod
+    def normalize_device_ids(cls, values: list[str]) -> list[str]:
+        return sorted({value.strip() for value in values if value.strip()})
+
+
 AuthMessage.model_rebuild()

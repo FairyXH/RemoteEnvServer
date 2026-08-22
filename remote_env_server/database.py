@@ -107,6 +107,18 @@ class Database:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS consumer_access (
+                    token_id INTEGER PRIMARY KEY,
+                    allow_all INTEGER NOT NULL DEFAULT 0,
+                    FOREIGN KEY(token_id) REFERENCES tokens(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS consumer_access_devices (
+                    token_id INTEGER NOT NULL,
+                    device_id TEXT NOT NULL,
+                    PRIMARY KEY(token_id, device_id),
+                    FOREIGN KEY(token_id) REFERENCES tokens(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_consumer_access_device ON consumer_access_devices(device_id);
                 """
             )
             device_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(devices)").fetchall()}
@@ -168,6 +180,11 @@ class Database:
                 (hash_token(raw), raw, kind, device_id, label, created),
             )
             token_id = int(cur.lastrowid)
+            if kind == "consumer":
+                self._conn.execute(
+                    "INSERT INTO consumer_access(token_id, allow_all) VALUES (?, 0)",
+                    (token_id,),
+                )
         return self.get_token(token_id), raw
 
     def get_token(self, token_id: int) -> TokenRecord:
@@ -194,7 +211,43 @@ class Database:
 
     def delete_token(self, token_id: int) -> None:
         with self._lock, self._conn:
+            self._conn.execute("DELETE FROM consumer_access_devices WHERE token_id=?", (token_id,))
+            self._conn.execute("DELETE FROM consumer_access WHERE token_id=?", (token_id,))
             self._conn.execute("DELETE FROM tokens WHERE id=?", (token_id,))
+
+    def set_consumer_access(self, token_id: int, *, allow_all: bool, device_ids: list[str]) -> None:
+        if self.get_token(token_id).token_kind != "consumer":
+            raise ValueError("access rules apply only to consumer tokens")
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO consumer_access(token_id, allow_all) VALUES (?, ?) "
+                "ON CONFLICT(token_id) DO UPDATE SET allow_all=excluded.allow_all",
+                (token_id, int(allow_all)),
+            )
+            self._conn.execute("DELETE FROM consumer_access_devices WHERE token_id=?", (token_id,))
+            if not allow_all:
+                self._conn.executemany(
+                    "INSERT INTO consumer_access_devices(token_id, device_id) VALUES (?, ?)",
+                    [(token_id, device_id) for device_id in device_ids],
+                )
+
+    def get_consumer_access(self, token_id: int) -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT allow_all FROM consumer_access WHERE token_id=?", (token_id,)
+            ).fetchone()
+            devices = self._conn.execute(
+                "SELECT device_id FROM consumer_access_devices WHERE token_id=? ORDER BY device_id",
+                (token_id,),
+            ).fetchall()
+        return {
+            "allow_all": bool(row["allow_all"]) if row else False,
+            "device_ids": [str(item["device_id"]) for item in devices],
+        }
+
+    def consumer_can_access(self, token_id: int, device_id: str) -> bool:
+        access = self.get_consumer_access(token_id)
+        return access["allow_all"] or device_id in access["device_ids"]
 
     def authenticate(self, token: str, *, kind: str, device_id: str | None = None) -> TokenRecord | None:
         token_hash = hash_token(token)

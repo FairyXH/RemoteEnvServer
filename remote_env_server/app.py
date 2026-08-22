@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from .bus import RemoteBus
 from .database import Database
-from .models import AdminLoginRequest, AdminSetupRequest, DeviceCreateRequest, DeviceUpdateRequest, TokenCreateRequest, TokenToggleRequest
+from .models import AdminLoginRequest, AdminSetupRequest, DeviceCreateRequest, DeviceUpdateRequest, TokenAccessRequest, TokenCreateRequest, TokenToggleRequest
 
 LOGGER = logging.getLogger("remote_env.api")
 
@@ -40,7 +40,11 @@ async function load(){let d=await json('/api/dashboard');devices=d.devices;windo
 function renderFilter(){let f=$('deviceFilter'),old=f.value;f.innerHTML='<option value="">全部设备</option>'+devices.map(x=>`<option value="${esc(x.device_id)}">${esc(x.name||x.device_id)}</option>`).join('');f.value=old}
 function renderDevices(target,ds){$(target).innerHTML=ds.length?ds.map(d=>`<article class="card"><h3>${esc(d.name||d.device_id)}</h3><div class="muted">${esc(d.device_id)} · ${esc(d.device_type)} · ${d.role==='client'?'客户端':'采集端'}</div><p class="${d.online?'online':'offline'}">● ${d.online?'在线':'离线'}</p><div>${(d.capabilities||[]).map(x=>`<span class="pill">${esc(x)}</span>`).join('')}</div><div class="muted">最后数据：${esc(d.last_data||'暂无')}</div><div class="device-actions"><button onclick='editDevice(${JSON.stringify(d)})'>编辑</button><button onclick='deleteDevice(${JSON.stringify(d.device_id)})'>删除</button></div></article>`).join(''):'<div class="card empty">暂无设备</div>'}
 async function copyToken(value,button){try{await navigator.clipboard.writeText(value);let old=button.textContent;button.textContent='已复制';setTimeout(()=>button.textContent=old,1200)}catch(e){showDialog('复制 Token','请手动复制以下 Token：\\n'+value)}}
-async function loadTokens(){let d=await json('/api/tokens');let filter=window.tokenFilter||'all';let tokens=d.tokens.filter(t=>filter==='all'||t.kind===filter);$('tokens').innerHTML=tokens.length?tokens.map(t=>{let dev=devices.find(x=>x.device_id===t.device_id);let kind=t.kind==='device'?'采集端':'客户端';let count=dev?.data_count??0;let online=dev?.online===true;return `<article class="card token-card"><div class="section-title"><h3>${esc(t.label||kind)}</h3><span class="pill">${kind}</span></div><div class="muted">${t.device_id?'设备：'+esc(dev?.name||t.device_id):'订阅客户端 Token'}</div><p class="token">${esc(t.token_value||'')}</p><div class="token-summary"><span>数据量 <b>${esc(count)}</b></span><span>创建于 ${new Date(t.created_at).toLocaleString()}</span><span class="${online?'online':'offline'}">${online?'在线':'离线'}</span></div><div class="device-actions"><button onclick='copyToken(${JSON.stringify(t.token_value||'')},this)'>复制</button><button onclick="toggleToken(${t.id},${!t.enabled})">${t.enabled?'禁用':'启用'}</button><button onclick="deleteToken(${t.id})">删除</button></div></article>`}).join(''):'<div class="card empty">暂无对应 Token</div>'}
+async function loadTokens(){let d=await json('/api/tokens');let filter=window.tokenFilter||'all';let tokens=d.tokens.filter(t=>filter==='all'||t.kind===filter);$('tokens').innerHTML=tokens.length?tokens.map(t=>{let dev=devices.find(x=>x.device_id===t.device_id);let kind=t.kind==='device'?'采集端':'客户端';let count=dev?.data_count??0;let online=dev?.online===true;return `<article class="card token-card" data-token-id="${t.id}" data-access="${esc(JSON.stringify(t.access||{}))}"><div class="section-title"><h3>${esc(t.label||kind)}</h3><span class="pill">${kind}</span></div><div class="muted">${t.device_id?'设备：'+esc(dev?.name||t.device_id):'订阅客户端 Token'}</div><p class="token">${esc(t.token_value||'')}</p><div class="token-summary"><span>数据量 <b>${esc(count)}</b></span><span>创建于 ${new Date(t.created_at).toLocaleString()}</span><span class="${online?'online':'offline'}">${online?'在线':'离线'}</span></div><div class="device-actions"><button onclick='copyToken(${JSON.stringify(t.token_value||'')},this)'>复制</button>${t.kind==='consumer'?`<button onclick='openAccessDialog(${t.id})'>授权</button>`:''}<button onclick="toggleToken(${t.id},${!t.enabled})">${t.enabled?'禁用':'启用'}</button><button onclick="deleteToken(${t.id})">删除</button></div></article>`}).join(''):'<div class="card empty">暂无对应 Token</div>'}
+function openAccessDialog(tokenId){let token=document.querySelector(`[data-token-id="${tokenId}"]`);let access=token?JSON.parse(token.dataset.access||'{}'):{};let allowed=new Set(access.device_ids||[]);let all=access.allow_all===true;$('modal').innerHTML=`<div class="data-modal" onclick="if(event.target===this)closeModal()"><section class="data-dialog"><div class="data-dialog-head"><div><h2>客户端授权</h2><div class="muted">选择该客户端可以访问的采集设备；默认不授权任何设备。</div></div><button onclick="closeModal()">关闭</button></div><label><input id="accessAll" type="checkbox" ${all?'checked':''} onchange="toggleAccessAll(this)"> 全部采集设备</label><div id="accessDevices" class="form-grid">${devices.filter(d=>d.role==='collector').map(d=>`<label><input class="access-device" type="checkbox" value="${esc(d.device_id)}" ${!all&&allowed.has(d.device_id)?'checked':''} ${all?'disabled':''}> ${esc(d.name||d.device_id)} (${esc(d.device_id)})</label>`).join('')}</div><div class="device-actions"><button class="primary" onclick="saveAccess(${tokenId})">保存授权</button><button onclick="closeModal()">取消</button></div></section></div>`}
+function toggleAccessAll(box){document.querySelectorAll('.access-device').forEach(x=>{x.checked=false;x.disabled=box.checked})}
+async function saveAccess(tokenId){let all=$('accessAll').checked;let ids=all?[]:[...document.querySelectorAll('.access-device:checked')].map(x=>x.value);try{await json('/api/tokens/'+tokenId+'/access',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({allow_all:all,device_ids:ids})});closeModal();notify('客户端授权已更新');await loadTokens()}catch(e){showDialog('授权失败',e.message||'授权更新失败')}}
+
 function formatBytes(n){n=Number(n||0);return n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(2)+' MB'}
 function summaryFor(id){return window.dashboardSummary?.[id]||{upload_count:0,total_bytes:0,last_data_at:null}}
 function loadData(){return json('/api/latest-data').then(d=>{let grouped={};d.data.forEach(x=>(grouped[x.device_id]??=[]).push(x));$('dataPanel').innerHTML=Object.keys(grouped).length?Object.entries(grouped).map(([id,items])=>{let s=summaryFor(id);return `<article class="card data-device" onclick='openDataDialog(${JSON.stringify(id)},${JSON.stringify(items)})'><h3>${esc(devices.find(x=>x.device_id===id)?.name||id)}</h3><div class="muted device-meta">${esc(id)} · ${items.length} 类最新数据</div><div class="muted">上传量：${s.upload_count} · 总数据量：${formatBytes(s.total_bytes)} · 上次更新时间：${s.last_data_at?new Date(s.last_data_at).toLocaleString():'暂无'}</div><div class="device-actions"><button type="button" onclick='event.stopPropagation();openDataDialog(${JSON.stringify(id)},${JSON.stringify(items)})'>查看数据</button></div></article>`}).join(''):'<div class="card empty">暂无实时数据</div>'})}
@@ -228,7 +232,8 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
                     "enabled": token.enabled,
                     "created_at": token.created_at,
                     "last_used_at": token.last_used_at,
-                    "client": token.token_kind == "consumer"
+                    "client": token.token_kind == "consumer",
+                    "access": database.get_consumer_access(token.token_id) if token.token_kind == "consumer" else None,
                 }
                 for token in database.list_tokens()
             ]
@@ -262,6 +267,43 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="token not found")
         database.set_token_enabled(token_id, payload.enabled)
         return {"ok": True}
+
+    @app.post("/api/tokens/{token_id}/access")
+    async def set_token_access(token_id: int, request: Request, payload: TokenAccessRequest) -> dict[str, Any]:
+        require_admin(request)
+        try:
+            token = database.get_token(token_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="token not found")
+        if token.token_kind != "consumer":
+            raise HTTPException(status_code=422, detail="access rules apply only to consumer tokens")
+        known_collectors = {
+            device["device_id"]
+            for device in database.list_devices()
+            if device["role"] == "collector"
+        }
+        unknown = sorted(set(payload.device_ids) - known_collectors)
+        if unknown:
+            raise HTTPException(status_code=422, detail={"unknown_device_ids": unknown})
+        if payload.allow_all and payload.device_ids:
+            raise HTTPException(status_code=422, detail="allow_all cannot include device_ids")
+        database.set_consumer_access(
+            token_id,
+            allow_all=payload.allow_all,
+            device_ids=[] if payload.allow_all else payload.device_ids,
+        )
+        return {"ok": True, "token_id": token_id, "access": database.get_consumer_access(token_id)}
+
+    @app.get("/api/tokens/{token_id}/access")
+    async def get_token_access(token_id: int, request: Request) -> dict[str, Any]:
+        require_admin(request)
+        try:
+            token = database.get_token(token_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="token not found")
+        if token.token_kind != "consumer":
+            raise HTTPException(status_code=422, detail="access rules apply only to consumer tokens")
+        return {"token_id": token_id, "access": database.get_consumer_access(token_id)}
 
     @app.post("/api/tokens/{token_id}/revoke")
     async def revoke_token(token_id: int, request: Request) -> dict[str, Any]:

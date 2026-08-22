@@ -27,6 +27,10 @@ The `采集设备管理` and `客户端设备管理` add buttons create the corr
 Bluetooth environment data preserves per-device `raw` as Base64-encoded complete ScanRecord bytes when the collector provides them. `rawHex` and `rawLength` are diagnostic companions; manufacturer data alone is not treated as complete RAW. The Android hook decodes `raw` to reconstruct the scan record.
 
 Collector `sequence` values must increase strictly for each `(device_id, data_type)` pair and are retained in the server's latest-data cache across reconnects. The bundled simulated Collector therefore seeds its counters from the current millisecond timestamp instead of restarting at `1`; if the server rejects a payload, the script now prints the returned error code and message immediately.
+
+## 客户端 Token 数据授权
+
+客户端 Token 默认不允许访问任何采集设备。管理员可在 Dashboard 的客户端 Token 卡片点击“授权”，选择一个或多个采集设备，或选择“全部”。选择“全部”时后端按全量授权保存并忽略具体设备列表；不选择任何设备表示拒绝全部访问。服务端会校验设备必须是已知采集端，并在设备列表、订阅、缓存回放和实时广播路径重复执行权限检查，不能通过伪造前端请求绕过授权。
 首次创建消费者 Token：
 
 ```powershell

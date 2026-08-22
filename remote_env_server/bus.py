@@ -67,7 +67,7 @@ class RemoteBus:
                 return
             async with self._lock:
                 self.sessions.add(session)
-            await self.send_device_list(websocket)
+            await self.send_device_list(session)
             await self.receive_loop(session)
         except WebSocketDisconnect:
             pass
@@ -205,12 +205,11 @@ class RemoteBus:
 
     async def send_latest_subscriptions(self, session: Session) -> None:
         for device_id, data_types in list(session.subscriptions.items()):
+            if not self.consumer_can_access(session, device_id):
+                session.subscriptions.pop(device_id, None)
+                continue
             for payload in self.database.latest_for(device_id, data_types):
-                try:
-                    await session.websocket.send_json({**payload, "cached": True})
-                except Exception:
-                    LOGGER.debug("latest subscription send failed", exc_info=True)
-                    return
+                await self.send_json(session, {**payload, "cached": True})
 
     async def handle_subscription(self, session: Session, message: dict[str, Any]) -> None:
         if session.role != "consumer":
@@ -220,6 +219,10 @@ class RemoteBus:
             subscription = SubscriptionMessage.model_validate(message)
         except ValidationError as error:
             await self.send_error(session.websocket, "invalid_message", str(error), False)
+            return
+        if not self.consumer_can_access(session, subscription.device_id):
+            session.subscriptions.pop(subscription.device_id, None)
+            await self.send_error(session.websocket, "access_denied", "client is not authorized for this collector", False)
             return
         data_types = set(subscription.data_types)
         if subscription.type in {"subscribe", "refresh"}:
@@ -259,20 +262,35 @@ class RemoteBus:
             sessions = [
                 session for session in self.sessions
                 if session.role == "consumer"
+                and self.consumer_can_access(session, payload["device_id"])
                 and payload["data_type"] in session.subscriptions.get(payload["device_id"], set())
             ]
         for session in sessions:
             asyncio.create_task(self.send_json(session, {**payload, "cached": False}))
 
-    async def send_device_list(self, websocket: WebSocket) -> None:
-        await websocket.send_json({"type": "device_list", "devices": self.database.list_devices()})
+    def consumer_can_access(self, session: Session, device_id: str) -> bool:
+        return session.role == "consumer" and self.database.consumer_can_access(session.token_id, device_id)
+
+    def visible_devices(self, session: Session) -> list[dict[str, Any]]:
+        devices = self.database.list_devices()
+        if session.role != "consumer":
+            return devices
+        return [
+            device for device in devices
+            if device["role"] == "collector" and self.consumer_can_access(session, device["device_id"])
+        ]
+
+    async def send_device_list(self, session: Session) -> None:
+        await self.send_json(session, {"type": "device_list", "devices": self.visible_devices(session)})
 
     async def broadcast_device_list(self) -> None:
         async with self._lock:
             consumers = [session for session in self.sessions if session.role == "consumer"]
-        payload = {"type": "device_list", "devices": self.database.list_devices()}
         for session in consumers:
-            asyncio.create_task(self.send_json(session, payload))
+            asyncio.create_task(self.send_json(session, {
+                "type": "device_list",
+                "devices": self.visible_devices(session),
+            }))
 
     async def send_error(self, websocket: WebSocket, code: str, message: str, retryable: bool) -> None:
         self.metrics["errors"] += 1

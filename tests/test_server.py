@@ -22,6 +22,16 @@ def create_token(client: TestClient, **payload) -> str:
     return response.json()["token"]
 
 
+def authorize_consumer(client: TestClient, token: str, *, allow_all: bool = True, device_ids: list[str] | None = None) -> None:
+    listed = client.get("/api/tokens").json()["tokens"]
+    record = next(item for item in listed if item["token_value"] == token)
+    response = client.post(
+        f"/api/tokens/{record['id']}/access",
+        json={"allow_all": allow_all, "device_ids": device_ids or []},
+    )
+    assert response.status_code == 200, response.text
+
+
 def auth_collector(ws, token: str, device_id: str = "esp32-001"):
     ws.send_json(
         {
@@ -79,6 +89,8 @@ def test_dashboard_exposes_device_token_creation_form(tmp_path):
         assert "onclick=\"openDeviceForm('collector')\">添加采集设备" not in html
         assert "onclick=\"openDeviceForm('client')\">添加客户端设备" not in html
         assert "设备记录由对应 Token 首次连接时自动创建" in html
+        assert "openAccessDialog" in html
+        assert "/api/tokens/" in html and "/access" in html
 
         response = client.post(
             "/api/tokens",
@@ -106,10 +118,44 @@ def test_token_is_hashed_and_authentication_is_required(tmp_path):
             assert ws.receive_json()["type"] == "device_list"
 
 
+def test_consumer_access_is_default_deny_and_backend_enforced(tmp_path):
+    with make_client(tmp_path) as client:
+        collector_a = create_token(client, kind="device", device_id="collector-a", label="A")
+        create_token(client, kind="device", device_id="collector-b", label="B")
+        for device_id in ("collector-a", "collector-b"):
+            assert client.post("/api/devices", json={"device_id": device_id, "name": device_id, "device_type": "test", "capabilities": []}).status_code == 200
+        consumer = create_token(client, kind="consumer", label="restricted")
+        listed = client.get("/api/tokens").json()["tokens"]
+        consumer_id = next(item["id"] for item in listed if item["token_value"] == consumer)
+        assert client.get(f"/api/tokens/{consumer_id}/access").json()["access"] == {"allow_all": False, "device_ids": []}
+        assert client.post(f"/api/tokens/{consumer_id}/access", json={"allow_all": False, "device_ids": ["missing"]}).status_code == 422
+        assert client.post(f"/api/tokens/{consumer_id}/access", json={"allow_all": False, "device_ids": ["collector-a"]}).status_code == 200
+        with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer_ws:
+            auth_collector(collector, collector_a, "collector-a")
+            collector.receive_json()
+            consumer_ws.send_json({"type": "auth", "role": "consumer", "token": consumer})
+            assert consumer_ws.receive_json()["type"] == "auth_result"
+            visible = consumer_ws.receive_json()
+            assert [item["device_id"] for item in visible["devices"]] == ["collector-a"]
+            consumer_ws.send_json({"type": "subscribe", "device_id": "collector-b", "data_types": ["wifi"]})
+            assert consumer_ws.receive_json()["code"] == "access_denied"
+
+
+def test_consumer_access_all_is_mutually_exclusive(tmp_path):
+    with make_client(tmp_path) as client:
+        token = create_token(client, kind="consumer", label="all")
+        token_id = next(item["id"] for item in client.get("/api/tokens").json()["tokens"] if item["token_value"] == token)
+        assert client.post(f"/api/tokens/{token_id}/access", json={"allow_all": True, "device_ids": ["x"]}).status_code == 422
+        updated = client.post(f"/api/tokens/{token_id}/access", json={"allow_all": True, "device_ids": []})
+        assert updated.status_code == 200
+        assert updated.json()["access"] == {"allow_all": True, "device_ids": []}
+
+
 def test_device_data_is_cached_and_forwarded_to_subscriber(tmp_path):
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="esp32-001", label="collector")
         consumer_token = create_token(client, kind="consumer", label="android")
+        authorize_consumer(client, consumer_token)
         with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer:
             auth_collector(collector, device_token)
             collector.receive_json()  # device_list broadcast
@@ -190,6 +236,7 @@ def test_collector_heartbeat_broadcasts_online_state(tmp_path):
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="esp32-001", label="collector")
         consumer_token = create_token(client, kind="consumer", label="android")
+        authorize_consumer(client, consumer_token)
         with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer:
             auth_collector(collector, device_token)
             collector.receive_json()
@@ -206,6 +253,7 @@ def test_consumer_ping_replays_latest_subscription(tmp_path):
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="ping-device", label="collector")
         consumer_token = create_token(client, kind="consumer", label="android")
+        authorize_consumer(client, consumer_token)
         with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer:
             auth_collector(collector, device_token, "ping-device")
             collector.receive_json()
@@ -232,6 +280,7 @@ def test_refresh_subscription_replays_latest_without_replacing_subscription(tmp_
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="refresh-device", label="collector")
         consumer_token = create_token(client, kind="consumer", label="android")
+        authorize_consumer(client, consumer_token)
         with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer:
             auth_collector(collector, device_token, "refresh-device")
             collector.receive_json()
@@ -258,6 +307,7 @@ def test_broadcast_does_not_wait_for_slow_consumer(tmp_path):
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="fast-device", label="collector")
         consumer_token = create_token(client, kind="consumer", label="android")
+        authorize_consumer(client, consumer_token)
         with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer:
             auth_collector(collector, device_token, "fast-device")
             collector.receive_json()
@@ -312,6 +362,7 @@ def test_ble_raw_payload_is_stored_and_forwarded_unchanged(tmp_path):
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="esp32-raw", label="raw collector")
         consumer_token = create_token(client, kind="consumer", label="android")
+        authorize_consumer(client, consumer_token)
         raw = "AgEGCv9MAhUCERITFBUWFxgZ"
         with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer:
             auth_collector(collector, device_token, "esp32-raw")
