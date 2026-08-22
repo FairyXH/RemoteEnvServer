@@ -228,6 +228,23 @@ def test_statistics_records_upload_and_consumer_access_events(tmp_path):
         assert consumer_record["access_count"] == 1
 
 
+
+def test_token_enabled_endpoint_round_trip(tmp_path):
+    with make_client(tmp_path) as client:
+        token = create_token(client, kind="consumer", label="toggle")
+        record = next(item for item in client.get("/api/tokens").json()["tokens"] if item["token_value"] == token)
+        token_id = record["id"]
+        assert client.post(f"/api/tokens/{token_id}/enabled", json={"enabled": False}).json() == {"ok": True}
+        disabled = next(item for item in client.get("/api/tokens").json()["tokens"] if item["id"] == token_id)
+        assert disabled["enabled"] is False
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "auth", "role": "consumer", "token": token})
+            assert ws.receive_json()["code"] == "invalid_token"
+        assert client.post(f"/api/tokens/{token_id}/enabled", json={"enabled": True}).json() == {"ok": True}
+        enabled = next(item for item in client.get("/api/tokens").json()["tokens"] if item["id"] == token_id)
+        assert enabled["enabled"] is True
+
+
 def test_device_token_cannot_impersonate_another_device(tmp_path):
     with make_client(tmp_path) as client:
         token = create_token(client, kind="device", device_id="esp32-001", label="collector")
