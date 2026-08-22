@@ -20,7 +20,9 @@ RemoteEnvServer 是面向全平台、全设备的通用实时数据服务。
 - SQLite 最新数据缓存、上传事件和访问事件统计
 - 时间范围统计与设备趋势图
 - Dashboard 管理页面
-- Token 启用、禁用、删除和备注管理
+- 设备与 Token 列表支持服务端分页和按设备 ID、名称、备注、Token 搜索
+- Token 支持批量删除、启用、禁用和客户端授权
+- `/api/devices/batch` 支持批量创建设备及其 Token，可由客户端生成递增 ID 和名称后提交
 
 ## 启动
 

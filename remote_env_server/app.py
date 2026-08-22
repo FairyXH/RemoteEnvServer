@@ -178,7 +178,6 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
     async def dashboard_data(request: Request) -> dict[str, Any]:
         require_admin(request)
         return {"stats": {**database.stats(), **bus.metrics}, "devices": database.list_devices(), "data_summary": database.data_summary()}
-
     @app.get("/api/devices")
     async def devices(request: Request, q: str = "", role: str | None = None, page: int = 1, page_size: int = 25) -> dict[str, Any]:
         require_admin(request)
