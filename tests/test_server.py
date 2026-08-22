@@ -369,7 +369,9 @@ def test_management_dashboard_has_client_access_pagination(tmp_path):
         html = client.get("/").text
         assert "accessDevicesPageSize=15" in html
         assert "accessDevicesPagebar" in html
-        assert "mgmtUrl" in html and "page_size=15" in html
+        assert "access-device-grid" in html
+        assert "access-device-card" in html
+        assert "page_size=15" in html
 
 
 def test_batch_token_actions_change_state(tmp_path):
