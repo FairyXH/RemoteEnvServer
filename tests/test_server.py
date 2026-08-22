@@ -137,8 +137,10 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "colors[idx%colors.length]" in html
         assert "chartLegend" in html
         assert "hideChartTooltip" in html
-        assert "chartCrosshair" in html
-        assert "loadData();" in html
+        assert "interpolateChartValue" in html
+        assert "formatChartHoverTime" in html
+        assert "time=start+(end-start)*ratio" in html
+        assert "minute:'2-digit'" in html
         assert "previousIds=new Set(chartDeviceIds)" in html
         assert "chartPending=new Set([...chartPending]" in html
         assert "chartMaxSelected=8" in html
