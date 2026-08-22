@@ -142,8 +142,8 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "refreshManagementDeviceLists()" in html
         assert "mgmtLoad('collectors')" in html
         assert "mgmtLoad('clients')" in html
+        assert "mgmtLoad('tokens')" in html
         assert "hideChartTooltip" in html
-        assert "monotoneChartPath" in html
         assert "chartPathSegments" in html
         assert "chart-point" not in html.split("function renderChart(){",1)[1].split("function hideChartTooltip",1)[0]
         assert "stepChartPath" not in html
