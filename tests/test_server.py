@@ -103,6 +103,16 @@ def test_dashboard_exposes_device_token_creation_form(tmp_path):
         assert body["token"].startswith("rev1_")
 
 
+def test_dashboard_overview_devices_use_paginated_card_container(tmp_path):
+    with make_client(tmp_path) as client:
+        html = client.get("/").text
+        assert 'class="card overview-devices-card"' in html
+        assert 'id="overviewDevices" class="grid"' in html
+        assert 'id="overviewDevicesPagebar"' in html
+        assert "overviewDevicesPage" in html
+        assert "overviewDevicesPageSize" in html
+
+
 def test_token_is_hashed_and_authentication_is_required(tmp_path):
     with make_client(tmp_path) as client:
         token = create_token(client, kind="consumer", label="android")
