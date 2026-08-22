@@ -155,8 +155,11 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "chartDomainStart=domainStart" in html
         assert "findNearestBucket" in html
         assert "findNearestExistingDataPoint" not in html
-        assert "count:raw.get(bucket)??0" in html
-        assert "Math.max(0,Math.min" in html
+        assert "clientXToSvgX" in html
+        assert "screenXToPlotX" in html
+        assert "plotXToTimestamp" in html
+        assert "chartPlotLeft" in html
+        assert "chartPlotRight" in html
 
 
 def test_chart_view_model_fills_each_device_and_tooltip_reads_zero_bucket(tmp_path):
@@ -165,10 +168,19 @@ def test_chart_view_model_fills_each_device_and_tooltip_reads_zero_bucket(tmp_pa
     complete = re.search(r"function completeChartSeries\(.*?(?=function chartPathSegments)", html, re.S).group(0)
     nearest = re.search(r"function findNearestBucket\(.*?(?=function updateChartHover)", html, re.S).group(0)
     monotone = re.search(r"function monotoneChartPath\(.*?(?=function completeChartSeries)", html, re.S).group(0)
+    coordinates = re.search(r"function clientXToSvgX\(.*?(?=function renderChart)", html, re.S).group(0)
     script = f"""
 {complete}
 {nearest}
 {monotone}
+{coordinates}
+let chartSvgWidth=1000,chartPlotLeft=42,chartPlotRight=958,chartDomainStart=0,chartDomainEnd=1000;
+const fakeSvg={{getBoundingClientRect:()=>({{left:100,width:500}})}};
+const $=()=>fakeSvg;
+for (const [clientX,expected] of [[100,42],[125,50],[200,200],[350,500],[575,950],[600,958]]) {{
+  const plotX=screenXToPlotX(clientX);
+  if (Math.abs(plotX-expected)>1e-9) process.exit(6);
+}}
 const start=18*60*60000, end=start+10*60000;
 const a=completeChartSeries([
   {{bucket:start,count:5}}, {{bucket:start+60000,count:6}},
@@ -183,6 +195,7 @@ if (findNearestBucket(a, start+3*60000+37000).count !== 0) process.exit(4);
 const path=monotoneChartPath([[0,10],[10,0],[20,10]]);
 if (!path || /-\\d/.test(path)) process.exit(5);
 """
+    script = script.replace("$('statsChart')", "fakeSvg")
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr or result.stdout
 
