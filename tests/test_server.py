@@ -122,6 +122,19 @@ def test_dashboard_token_cards_place_selection_and_copy_controls(tmp_path):
         assert "mgmt-check-tokens" in html
 
 
+def test_dashboard_token_toolbar_uses_dropdown_selection_and_confirmed_batch_action(tmp_path):
+    with make_client(tmp_path) as client:
+        html = client.get("/").text
+        assert "mgmt-tokens-selection" in html
+        assert "全选" in html
+        assert "反选" in html
+        assert "全不选" in html
+        assert "mgmt-tokens-action" in html
+        assert "执行" not in html.split("id=\"mgmt-tokens-action\"")[1].split("</select>", 1)[0]
+        assert "批量添加" not in html.split('id="view-tokens"', 1)[1].split('id="view-data"', 1)[0]
+        assert "确认批量操作" in html
+
+
 def test_token_is_hashed_and_authentication_is_required(tmp_path):
     with make_client(tmp_path) as client:
         token = create_token(client, kind="consumer", label="android")
