@@ -30,7 +30,6 @@
 
 ## 后续性能风险
 
-- `/api/devices` 当前分页在数据库层面未分页，且每个设备读取最新数据类型；达到更大规模时内存、响应体和延迟会继续增长。
-- `/api/devices/batch` 仍是逐条 `create_token`/`upsert_device`，虽然输入验证已修复，批量事务优化可作为后续独立性能改动。
+- 设备分页已改为 SQL 过滤/排序/分页，并对当前页批量读取 `last_data_by_type`；当前剩余瓶颈主要是批量创建逐条 `create_token`/`upsert_device` 提交。
 - 本轮补充代码级 RateLimiter 回收测试：新设备 key 触发时会清除窗口外的空 deque；尚未通过真实 10000 个独立 WebSocket 连接量化进程内存。
 - 统计事件增长、WebSocket 连接/订阅上限和慢消费者背压仍需真实长连接专项压测；当前报告不把未测指标伪装成通过。
