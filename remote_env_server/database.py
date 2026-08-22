@@ -257,18 +257,51 @@ class Database:
         return [self._token_from_row(row) for row in rows], total
 
     def list_devices_page(self, *, query: str = "", role: str | None = None, page: int = 1, page_size: int = 25) -> tuple[list[dict[str, Any]], int]:
-        all_devices = self.list_devices()
-        query = query.strip().lower()
-        filtered = [
-            item for item in all_devices
-            if (not role or item["role"] == role)
-            and (not query or any(query in str(item.get(key, "")).lower() for key in ("device_id", "name", "device_type")))
-        ]
-        filtered.sort(key=lambda item: (not bool(item.get("online")), -int(item.get("last_seen") or 0), str(item.get("device_id", ""))))
         page = max(1, page)
         page_size = max(1, min(page_size, 100))
         start = (page - 1) * page_size
-        return filtered[start:start + page_size], len(filtered)
+        query = query.strip().lower()
+        needle = f"%{query}%"
+        clauses = ["(LOWER(d.device_id) LIKE ? OR LOWER(d.name) LIKE ? OR LOWER(d.device_type) LIKE ?)"]
+        params: list[Any] = [needle, needle, needle]
+        if role:
+            clauses.append("d.role=?")
+            params.append(role)
+        where = " AND ".join(clauses)
+        import json
+        self.mark_stale_devices_offline(20_000)
+        with self._lock:
+            total = int(self._conn.execute(f"SELECT COUNT(*) FROM devices d WHERE {where}", params).fetchone()[0])
+            rows = self._conn.execute(
+                f"""
+                SELECT d.*,
+                       (SELECT COUNT(*) FROM latest_data ld WHERE ld.device_id=d.device_id) AS data_count
+                FROM devices d WHERE {where}
+                ORDER BY d.online DESC, COALESCE(d.last_seen, 0) DESC, d.device_id
+                LIMIT ? OFFSET ?
+                """,
+                [*params, page_size, start],
+            ).fetchall()
+            device_ids = [row["device_id"] for row in rows]
+            last_data: dict[str, dict[str, int]] = {device_id: {} for device_id in device_ids}
+            if device_ids:
+                placeholders = ",".join("?" for _ in device_ids)
+                data_rows = self._conn.execute(
+                    f"SELECT device_id, data_type, timestamp FROM latest_data WHERE device_id IN ({placeholders})",
+                    device_ids,
+                ).fetchall()
+                for data_row in data_rows:
+                    last_data[data_row["device_id"]][data_row["data_type"]] = int(data_row["timestamp"])
+        result = []
+        for row in rows:
+            result.append({
+                "device_id": row["device_id"], "name": row["name"], "device_type": row["device_type"],
+                "remote": row["remote"], "capabilities": json.loads(row["capabilities_json"]),
+                "online": bool(row["online"]), "last_seen": row["last_seen"], "last_data": row["last_data"],
+                "data_count": int(row["data_count"] or 0), "last_data_by_type": last_data[row["device_id"]],
+                "role": row["role"], "client": row["role"] == "client",
+            })
+        return result, total
 
     def set_token_note(self, token_id: int, note: str) -> None:
         with self._lock, self._conn:

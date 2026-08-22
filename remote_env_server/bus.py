@@ -124,9 +124,13 @@ class RemoteBus:
             role = "collector"
         else:
             device_id = message.device_id or f"consumer-{record.token_id}"
+            if record.device_id is not None and record.device_id != device_id:
+                await self.send_error(websocket, "device_identity_conflict", "consumer token is bound to another client", False)
+                return None
             device = message.device or DeviceRegistration(name=f"Consumer {record.token_id}", device_type="consumer", capabilities=[])
             role = "client"
-            self.database.bind_consumer_device(record.token_id, device_id)
+            if record.device_id is None:
+                self.database.bind_consumer_device(record.token_id, device_id)
         self.database.upsert_device(
             device_id=device_id,
             name=device.name,

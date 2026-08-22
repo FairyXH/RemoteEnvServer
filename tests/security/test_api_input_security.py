@@ -138,3 +138,45 @@ def test_batch_devices_reject_existing_id_without_partial_creation(tmp_path):
 
     assert response.status_code == 409
     assert client.get("/api/devices?q=loadtest-before-existing").json()["pagination"]["total"] == 0
+
+
+def test_token_plaintext_is_only_returned_to_authenticated_management_api(tmp_path):
+    client = admin_client(tmp_path)
+    created = client.post("/api/tokens", json={"kind": "consumer", "label": "secret-check"}).json()
+    token = created["token"]
+
+    assert client.get("/api/tokens").json()["tokens"][0]["token_value"] == token
+    client.post("/admin/logout")
+    assert client.get("/api/tokens").status_code == 401
+    assert client.get("/api/tokens/999999/access").status_code == 401
+    assert token not in client.get("/admin/me").text
+
+
+def test_token_management_response_has_no_url_referrer_or_cache_leak(tmp_path):
+    client = admin_client(tmp_path)
+    response = client.get("/api/tokens", headers={"Referer": "http://127.0.0.1:8000/?token=should-not-leak"})
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def test_consumer_token_cannot_rebind_to_a_different_client_id(tmp_path):
+    client = admin_client(tmp_path)
+    token = client.post("/api/tokens", json={"kind": "consumer", "label": "binding"}).json()["token"]
+
+    with client.websocket_connect("/ws") as first:
+        first.send_json({
+            "type": "auth", "role": "consumer", "token": token,
+            "device_id": "loadtest-client-a",
+            "device": {"name": "A", "device_type": "test", "capabilities": []},
+        })
+        assert first.receive_json()["type"] == "auth_result"
+        first.receive_json()
+        with client.websocket_connect("/ws") as second:
+            second.send_json({
+                "type": "auth", "role": "consumer", "token": token,
+                "device_id": "loadtest-client-b",
+                "device": {"name": "B", "device_type": "test", "capabilities": []},
+            })
+            assert second.receive_json()["code"] == "device_identity_conflict"
