@@ -35,9 +35,10 @@
 
 ## 剩余风险与建议
 
-- 管理 API `/api/tokens` 会返回数据库保存的 Token 原文；建议改为默认仅返回 fingerprint，仅在创建响应返回原文。
+- 管理 API `/api/tokens` 会返回数据库保存的 Token 原文；这是 Token 管理页面“重新进入可查看、复制和客户端认证”的明确产品需求，不作为漏洞。已动态验证：未认证请求返回 401，Bearer/query session 不能替代 Cookie；响应包含 `Cache-Control: no-store`、`Referrer-Policy: no-referrer`，Token 不出现在 URL、Referer、日志或异常消息路径中。剩余前提是管理员会话本身必须受到保护。
 - Cookie CSRF 主要依赖 SameSite=Strict；若要抵抗同站攻击或代理配置变化，增加 Origin 校验或 CSRF token。
 - 管理会话仅存内存，重启即失效且多 worker 不共享；部署多进程时需要共享会话存储或明确单 worker 约束。
-- 同一 Consumer Token 允许多个连接分别提交客户端 `device_id`，后绑定身份会覆盖前绑定身份；建议 Token 与客户端实例建立明确的一对一绑定或禁止已绑定 Token 改绑。
-- `list_devices_page()` 的 Python 全量过滤和 N+1 查询，以及批量逐条提交，是主要性能瓶颈。
+- Consumer Token 首次绑定客户端 `device_id` 后，后续不同客户端 ID 会返回 `device_identity_conflict`；相同 ID 的重复连接仍允许，这是当前并发客户端设计下的可接受行为。
+- 批量逐条提交仍是主要性能瓶颈；设备分页已改为 SQL 过滤/排序/分页，并对当前页批量读取 `last_data_by_type`，消除了原有全量加载和逐设备 N+1 查询。
+- 统计接口当前固定按 1 分钟桶返回，这是数据面板的明确产品行为，不作为漏洞；`bucket` 参数不会改变响应桶大小。事件表长期只增不减仍是容量/可用性风险，需制定保留周期或归档策略后再实施。
 - 默认启动参数监听 `0.0.0.0`；生产部署必须由防火墙/反向代理限制暴露并启用 TLS。

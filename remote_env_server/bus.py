@@ -36,9 +36,12 @@ class RateLimiter:
 
     def allow(self, key: str) -> bool:
         current = time.monotonic()
+        for stale_key, stale_events in list(self._events.items()):
+            while stale_events and current - stale_events[0] > self.window_seconds:
+                stale_events.popleft()
+            if not stale_events:
+                self._events.pop(stale_key, None)
         events = self._events[key]
-        while events and current - events[0] > self.window_seconds:
-            events.popleft()
         if len(events) >= self.max_events:
             return False
         events.append(current)

@@ -28,11 +28,15 @@
 - 登录错误 5 次后第 6 次返回 429；Forwarded header 不能换 IP 绕过。
 - `/api/tokens/{missing}/note`、malformed JSON、batch null/duplicate/non-int 输入均已建立最小复现并修复。
 - 删除设备后旧 Collector 会话失效的攻击已复现、修复并回归验证。
+- Token 原文业务需求已保留；未认证访问、伪造认证、query session、Referer/cache 泄露检查已通过，分类为 Accepted Risk。
+- Consumer Token 不允许跨客户端 `device_id` 重绑定；冲突返回 `device_identity_conflict`。
+- RateLimiter 在新 key 到来时回收窗口外的过期 key，新增测试已通过。
 - 已测试受控批量和 20 并发；未出现 5xx、timeout 或 SQLite locked。
 
 ## 尚未完全覆盖
 
 - WebSocket 长连接并发、慢消费者、1 MiB 边界和速率限制尚未形成独立压测报告。
 - CPU、内存、SQLite 文件大小和锁等待未采集系统级时间序列。
+- 统计事件保留、WebSocket 连接/订阅上限和慢消费者背压仍未完成真实长连接压测，暂不标记为已修复。
 - CSRF 依赖 SameSite=Strict，尚未增加 Origin/CSRF token 防御；这是剩余风险。
-- 管理 API `/api/tokens` 返回 Token 原文，仍是会话泄露后的高价值暴露面。
+- 管理 API `/api/tokens` 返回完整 Token 是已确认的 Accepted Risk（业务需求），不是待修复漏洞；风险边界是管理员会话、浏览器和部署链路保护。
