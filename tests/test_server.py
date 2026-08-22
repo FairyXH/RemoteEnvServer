@@ -136,7 +136,9 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "<button onclick='editDevice" not in html
         assert "renderManagementTokens" in html
         assert "chartDeviceChecks" in html
-        assert "colors[idx%colors.length]" in html
+        assert "function summaryFor(id)" in html
+        assert "window.dashboardSummary" in html
+        assert "loadData();" in html
         assert "chartLegend" in html
         assert "hideChartTooltip" in html
         assert "monotoneChartPath" in html
