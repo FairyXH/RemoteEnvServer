@@ -129,6 +129,9 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         login_html = client.get("/").text
         assert "errorText" in login_html
         assert "function json(url,opt)" in html
+        assert "chart-device-checks" in html
+        assert 'grid-template-columns:repeat(auto-fit,minmax(190px,1fr))' in html
+        assert 'id="chartDeviceChecks"' in html
 
 
 def test_device_crud_and_latest_data_api(tmp_path):
