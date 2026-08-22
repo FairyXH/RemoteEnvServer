@@ -227,8 +227,9 @@ class Database:
     def list_tokens_page(self, *, query: str = "", kind: str | None = None, page: int = 1, page_size: int = 25) -> tuple[list[TokenRecord], int]:
         page = max(1, page)
         page_size = max(1, min(page_size, 100))
-        needle = f"%{query.strip()}%"
-        clauses = ["(token_value LIKE ? OR label LIKE ? OR note LIKE ? OR device_id LIKE ?)"]
+        # SQLite LIKE is ASCII case-insensitive by default; lower() keeps search behavior explicit for names/notes.
+        needle = f"%{query.strip().lower()}%"
+        clauses = ["(LOWER(COALESCE(token_value, '')) LIKE ? OR LOWER(label) LIKE ? OR LOWER(note) LIKE ? OR LOWER(device_id) LIKE ?)"]
         params: list[Any] = [needle, needle, needle, needle]
         if kind in {"device", "consumer"}:
             clauses.append("kind=?")

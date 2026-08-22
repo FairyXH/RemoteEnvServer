@@ -352,7 +352,25 @@ def test_management_list_endpoints_support_pagination_and_search(tmp_path):
         assert body["devices"][0]["device_id"] == "collector-1"
 
 
-def test_batch_token_actions_change_state(tmp_path):
+def test_token_search_is_case_insensitive_across_fields(tmp_path):
+    with make_client(tmp_path) as client:
+        token = create_token(client, kind="device", device_id="MiXeD-Device", label="Living Room")
+        listed = client.get("/api/tokens").json()["tokens"]
+        token_id = next(item["id"] for item in listed if item["token_value"] == token)
+        assert client.post(f"/api/tokens/{token_id}/note", json={"note": "Important MIXED Note"}).status_code == 200
+        for query in ("mixed-device", "LIVING ROOM", "important mixed note", token.upper()):
+            response = client.get("/api/tokens", params={"q": query, "page": 1, "page_size": 15})
+            assert response.status_code == 200
+            assert response.json()["pagination"]["total"] == 1
+
+
+def test_management_dashboard_has_client_access_pagination(tmp_path):
+    with make_client(tmp_path) as client:
+        html = client.get("/").text
+        assert "accessDevicesPageSize=15" in html
+        assert "accessDevicesPagebar" in html
+        assert "mgmtUrl" in html and "page_size=15" in html
+
     with make_client(tmp_path) as client:
         create_token(client, kind="consumer", label="first")
         create_token(client, kind="consumer", label="second")

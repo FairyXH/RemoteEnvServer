@@ -8,7 +8,8 @@
 
 - `/api/devices`、`/api/collectors`、`/api/clients` 返回资源列表与 `pagination`。
 - 设备搜索匹配 `device_id`、`name`、`device_type`。
-- `/api/tokens` 返回分页元数据，搜索匹配 `token_value`、`label`、`note`、`device_id`，并支持 `kind`。
+- `/api/tokens` 返回分页元数据，搜索匹配 `token_value`、`label`、`note`、`device_id`，并对这些字段忽略大小写。
+- Token 管理页客户端授权弹窗按每页 15 个采集设备分页，跨页选择会保留。
 - `/api/tokens/batch` 支持 `delete`、`enable`、`disable`、`authorize`；禁用/删除会调用现有 WebSocket 会话失效逻辑。
 - `/api/devices/batch` 为每一项创建设备记录和对应 Token，支持 `collector` / `client` 角色。
 
