@@ -684,6 +684,17 @@ def test_consumer_token_shows_bound_client_online_then_offline(tmp_path):
         assert client.get("/api/devices").json()["devices"][0]["online"] is False
 
 
+def test_token_management_orders_online_device_first_before_pagination(tmp_path):
+    with make_client(tmp_path) as client:
+        online_token = create_token(client, kind="device", device_id="online-first", label="online")
+        create_token(client, kind="device", device_id="offline-newer", label="offline")
+        with client.websocket_connect("/ws") as ws:
+            auth_collector(ws, online_token, "online-first")
+            ws.receive_json()
+            page = client.get("/api/tokens?page=1&page_size=1").json()
+            assert page["tokens"][0]["device_id"] == "online-first"
+
+
 def test_ble_raw_payload_is_stored_and_forwarded_unchanged(tmp_path):
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="esp32-raw", label="raw collector")

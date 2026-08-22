@@ -241,16 +241,17 @@ class Database:
         page_size = max(1, min(page_size, 100))
         # SQLite LIKE is ASCII case-insensitive by default; lower() keeps search behavior explicit for names/notes.
         needle = f"%{query.strip().lower()}%"
-        clauses = ["(LOWER(COALESCE(token_value, '')) LIKE ? OR LOWER(label) LIKE ? OR LOWER(note) LIKE ? OR LOWER(device_id) LIKE ?)"]
+        clauses = ["(LOWER(COALESCE(t.token_value, '')) LIKE ? OR LOWER(t.label) LIKE ? OR LOWER(t.note) LIKE ? OR LOWER(t.device_id) LIKE ?)"]
         params: list[Any] = [needle, needle, needle, needle]
         if kind in {"device", "consumer"}:
-            clauses.append("kind=?")
+            clauses.append("t.kind=?")
             params.append(kind)
         where = " AND ".join(clauses)
         with self._lock:
-            total = int(self._conn.execute(f"SELECT COUNT(*) FROM tokens WHERE {where}", params).fetchone()[0])
+            total = int(self._conn.execute(f"SELECT COUNT(*) FROM tokens t WHERE {where}", params).fetchone()[0])
             rows = self._conn.execute(
-                f"SELECT * FROM tokens WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                f"SELECT t.* FROM tokens t LEFT JOIN devices d ON d.device_id=t.device_id WHERE {where} "
+                "ORDER BY COALESCE(d.online, 0) DESC, COALESCE(d.last_seen, 0) DESC, t.id DESC LIMIT ? OFFSET ?",
                 [*params, page_size, (page - 1) * page_size],
             ).fetchall()
         return [self._token_from_row(row) for row in rows], total
