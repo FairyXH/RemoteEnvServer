@@ -26,6 +26,7 @@ class Session:
     connection_id: int
     subscriptions: dict[str, set[str]] = field(default_factory=dict)
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    pending_sends: int = 0
 
 
 class RateLimiter:
@@ -49,9 +50,12 @@ class RateLimiter:
 
 
 class RemoteBus:
-    def __init__(self, database: Database, *, max_message_bytes: int = 1 << 20):
+    def __init__(self, database: Database, *, max_message_bytes: int = 1 << 20, max_connections: int = 500, max_subscriptions: int = 500, max_pending_sends: int = 100):
         self.database = database
         self.max_message_bytes = max_message_bytes
+        self.max_connections = max_connections
+        self.max_subscriptions = max_subscriptions
+        self.max_pending_sends = max_pending_sends
         self.sessions: set[Session] = set()
         self._lock = asyncio.Lock()
         self.rate_limiter = RateLimiter()
@@ -77,10 +81,20 @@ class RemoteBus:
             if len(raw.encode("utf-8")) > self.max_message_bytes:
                 await self.send_error(websocket, "payload_too_large", "message exceeds limit", False)
                 return
+            async with self._lock:
+                at_capacity = len(self.sessions) >= self.max_connections
+            if at_capacity:
+                await self.send_error(websocket, "connection_limit", "connection limit exceeded", False)
+                await websocket.close(code=4003, reason="connection limit")
+                return
             session = await self.authenticate(websocket, raw)
             if session is None:
                 return
             async with self._lock:
+                if len(self.sessions) >= self.max_connections:
+                    await self.send_error(websocket, "connection_limit", "connection limit exceeded", False)
+                    await websocket.close(code=4003, reason="connection limit")
+                    return
                 self.sessions.add(session)
             await self.send_device_list(session)
             await self.receive_loop(session)
@@ -223,6 +237,21 @@ class RemoteBus:
                 self.sessions.discard(session)
             return False
 
+    def schedule_send(self, session: Session, payload: dict[str, Any]) -> bool:
+        if session.pending_sends >= self.max_pending_sends:
+            asyncio.create_task(session.websocket.close(code=4002, reason="slow consumer"))
+            return False
+        session.pending_sends += 1
+
+        async def deliver() -> None:
+            try:
+                await self.send_json(session, payload)
+            finally:
+                session.pending_sends = max(0, session.pending_sends - 1)
+
+        asyncio.create_task(deliver())
+        return True
+
     async def send_latest_subscriptions(self, session: Session) -> None:
         for device_id, data_types in list(session.subscriptions.items()):
             if not self.consumer_can_access(session, device_id):
@@ -253,6 +282,9 @@ class RemoteBus:
             return
         data_types = set(subscription.data_types)
         if subscription.type in {"subscribe", "refresh"}:
+            if subscription.device_id not in session.subscriptions and len(session.subscriptions) >= self.max_subscriptions:
+                await self.send_error(session.websocket, "subscription_limit", "subscription limit exceeded", False)
+                return
             session.subscriptions[subscription.device_id] = data_types
             for payload in self.database.latest_for(subscription.device_id, data_types):
                 payload = dict(payload)
@@ -284,9 +316,9 @@ class RemoteBus:
         except ValidationError:
             await self.send_error(session.websocket, "invalid_message", "invalid heartbeat", True)
             return
-        await session.websocket.send_json(
-            {"type": "pong", "timestamp": heartbeat.timestamp, "server_time": now_ms()}
-        )
+        await self.send_json(session, {
+            "type": "pong", "timestamp": heartbeat.timestamp, "server_time": now_ms()
+        })
         if session.device_id:
             self.database.set_device_online(session.device_id, True)
             asyncio.create_task(self.broadcast_device_list())
@@ -307,7 +339,7 @@ class RemoteBus:
                 now_ms(),
                 len(json.dumps(payload, separators=(",", ":")).encode("utf-8")),
             )
-            asyncio.create_task(self.send_json(session, {**payload, "cached": False}))
+            self.schedule_send(session, {**payload, "cached": False})
 
     def consumer_can_access(self, session: Session, device_id: str) -> bool:
         return session.role == "consumer" and self.database.consumer_can_access(session.token_id, device_id)
@@ -328,10 +360,10 @@ class RemoteBus:
         async with self._lock:
             consumers = [session for session in self.sessions if session.role == "consumer"]
         for session in consumers:
-            asyncio.create_task(self.send_json(session, {
+            self.schedule_send(session, {
                 "type": "device_list",
                 "devices": self.visible_devices(session),
-            }))
+            })
 
     async def send_error(self, websocket: WebSocket, code: str, message: str, retryable: bool) -> None:
         self.metrics["errors"] += 1
