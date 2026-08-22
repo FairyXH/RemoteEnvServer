@@ -137,10 +137,9 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "colors[idx%colors.length]" in html
         assert "chartLegend" in html
         assert "hideChartTooltip" in html
-        assert "interpolateChartValue" in html
-        assert "formatChartHoverTime" in html
-        assert "time=start+(end-start)*ratio" in html
-        assert "minute:'2-digit'" in html
+        assert "bucket=60000" in html
+        assert "window.innerWidth" in html
+        assert "smoothChartPath" in html
         assert "previousIds=new Set(chartDeviceIds)" in html
         assert "chartPending=new Set([...chartPending]" in html
         assert "chartMaxSelected=8" in html
@@ -341,8 +340,8 @@ def test_statistics_records_upload_and_consumer_access_events(tmp_path):
         body = statistics.json()
         assert body["uploads"]["stats-001"][0]["count"] == 1
         assert body["accesses"]["stats-001"][0]["count"] == 1
-        assert body["bucket_ms"] == 3600000
-        assert client.get(f"/api/statistics?start={start}&end={end}&bucket=60000").json()["bucket_ms"] == 3600000
+        assert body["bucket_ms"] == 60000
+        assert client.get(f"/api/statistics?start={start}&end={end}&bucket=3600000").json()["bucket_ms"] == 60000
         listed = client.get("/api/tokens").json()["tokens"]
         consumer_record = next(item for item in listed if item["token_value"] == consumer_token)
         assert consumer_record["access_count"] == 1
