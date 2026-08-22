@@ -129,9 +129,15 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         login_html = client.get("/").text
         assert "errorText" in login_html
         assert "function json(url,opt)" in html
-        assert "chart-device-checks" in html
-        assert 'grid-template-columns:repeat(auto-fit,minmax(190px,1fr))' in html
-        assert 'id="chartDeviceChecks"' in html
+        assert "renderDevices" in html
+        assert "Number(b.online)-Number(a.online)" in html
+        assert "renderManagementTokens" in html
+        assert "chartDeviceChecks" in html
+        assert "colors[idx%colors.length]" in html
+        assert "chartLegend" in html
+        assert "chartTooltip" in html
+        assert "showChartTooltip" in html
+        assert "chartDeviceSummary" in html
 
 
 def test_device_crud_and_latest_data_api(tmp_path):

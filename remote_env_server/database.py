@@ -263,6 +263,7 @@ class Database:
             if (not role or item["role"] == role)
             and (not query or any(query in str(item.get(key, "")).lower() for key in ("device_id", "name", "device_type")))
         ]
+        filtered.sort(key=lambda item: (not bool(item.get("online")), -int(item.get("last_seen") or 0), str(item.get("device_id", ""))))
         page = max(1, page)
         page_size = max(1, min(page_size, 100))
         start = (page - 1) * page_size
