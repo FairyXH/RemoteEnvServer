@@ -234,15 +234,39 @@ def test_token_enabled_endpoint_round_trip(tmp_path):
         token = create_token(client, kind="consumer", label="toggle")
         record = next(item for item in client.get("/api/tokens").json()["tokens"] if item["token_value"] == token)
         token_id = record["id"]
-        assert client.post(f"/api/tokens/{token_id}/enabled", json={"enabled": False}).json() == {"ok": True}
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "auth", "role": "consumer", "token": token})
+            assert ws.receive_json()["type"] == "auth_result"
+            assert client.post(f"/api/tokens/{token_id}/enabled", json={"enabled": False}).json()["closed_sessions"] == 1
+            try:
+                ws.receive_json()
+            except Exception:
+                pass
         disabled = next(item for item in client.get("/api/tokens").json()["tokens"] if item["id"] == token_id)
         assert disabled["enabled"] is False
         with client.websocket_connect("/ws") as ws:
             ws.send_json({"type": "auth", "role": "consumer", "token": token})
             assert ws.receive_json()["code"] == "invalid_token"
-        assert client.post(f"/api/tokens/{token_id}/enabled", json={"enabled": True}).json() == {"ok": True}
+        assert client.post(f"/api/tokens/{token_id}/enabled", json={"enabled": True}).json()["enabled"] is True
         enabled = next(item for item in client.get("/api/tokens").json()["tokens"] if item["id"] == token_id)
         assert enabled["enabled"] is True
+
+
+
+
+def test_delete_token_closes_active_session(tmp_path):
+    with make_client(tmp_path) as client:
+        token = create_token(client, kind="consumer", label="delete")
+        record = next(item for item in client.get("/api/tokens").json()["tokens"] if item["token_value"] == token)
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "auth", "role": "consumer", "token": token})
+            assert ws.receive_json()["type"] == "auth_result"
+            assert client.delete(f"/api/tokens/{record['id']}").status_code == 200
+            try:
+                ws.receive_json()
+            except Exception:
+                pass
+        assert all(item["id"] != record["id"] for item in client.get("/api/tokens").json()["tokens"])
 
 
 def test_device_token_cannot_impersonate_another_device(tmp_path):

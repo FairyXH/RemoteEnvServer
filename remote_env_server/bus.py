@@ -54,6 +54,18 @@ class RemoteBus:
         self.rate_limiter = RateLimiter()
         self.metrics = {"messages": 0, "data_messages": 0, "bytes": 0, "errors": 0}
 
+    async def invalidate_token(self, token_id: int, *, reason: str = "token disabled") -> int:
+        async with self._lock:
+            sessions = [session for session in self.sessions if session.token_id == token_id]
+        closed = 0
+        for session in sessions:
+            try:
+                await session.websocket.close(code=4001, reason=reason)
+                closed += 1
+            except Exception:
+                LOGGER.debug("failed to close invalidated token session token_id=%s", token_id, exc_info=True)
+        return closed
+
     async def handle(self, websocket: WebSocket) -> None:
         await websocket.accept()
         session: Session | None = None
