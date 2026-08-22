@@ -160,6 +160,15 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "plotXToTimestamp" in html
         assert "chartPlotLeft" in html
         assert "chartPlotRight" in html
+        assert "niceChartScale" in html
+        assert "chartYScale" in html
+        assert "chart-y-grid" in html
+        assert "chart-y-tick" in html
+        assert "chartPlotTop" in html
+        assert "chartPlotBottom" in html
+        assert "Math.min(...points.map" not in html
+        assert "Math.max(...points.map" not in html
+        assert "return setRange(1)" not in html.split("function loadStatistics",1)[1].split("function renderChartDevicePicker",1)[0]
 
 
 def test_chart_view_model_fills_each_device_and_tooltip_reads_zero_bucket(tmp_path):
@@ -174,10 +183,10 @@ def test_chart_view_model_fills_each_device_and_tooltip_reads_zero_bucket(tmp_pa
 {nearest}
 {monotone}
 {coordinates}
-let chartSvgWidth=1000,chartPlotLeft=42,chartPlotRight=958,chartDomainStart=0,chartDomainEnd=1000;
+let chartSvgWidth=1000,chartPlotLeft=80,chartPlotRight=960,chartPlotTop=42,chartPlotBottom=318,chartDomainStart=0,chartDomainEnd=1000;
 const fakeSvg={{getBoundingClientRect:()=>({{left:100,width:500}})}};
 const $=()=>fakeSvg;
-for (const [clientX,expected] of [[100,42],[125,50],[200,200],[350,500],[575,950],[600,958]]) {{
+for (const [clientX,expected] of [[100,80],[125,80],[200,200],[350,500],[575,950],[600,960]]) {{
   const plotX=screenXToPlotX(clientX);
   if (Math.abs(plotX-expected)>1e-9) process.exit(6);
 }}
@@ -194,9 +203,19 @@ if (zero.length !== 11 || zero.some(x => x.count !== 0)) process.exit(3);
 if (findNearestBucket(a, start+3*60000+37000).count !== 0) process.exit(4);
 const path=monotoneChartPath([[0,10],[10,0],[20,10]]);
 if (!path || /-\\d/.test(path)) process.exit(5);
+const largePoints=Array.from({{length:43201}},(_,i)=>[i, i%11]);
+if (!monotoneChartPath(largePoints)) process.exit(8);
 """
     script = script.replace("$('statsChart')", "fakeSvg")
+    nice_scale = re.search(r"function niceChartScale\(.*?(?=function chartYScale)", html, re.S).group(0)
+    scale_script = f"""
+{nice_scale}
+const small=niceChartScale(6,6), large=niceChartScale(100,6);
+if (small.min !== 0 || small.max < 6 || small.ticks[0] !== 0 || large.min !== 0 || large.max < 100 || large.ticks.length > 9) process.exit(7);
+"""
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr or result.stdout
+    result = subprocess.run(["node", "-e", scale_script], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr or result.stdout
 
 
