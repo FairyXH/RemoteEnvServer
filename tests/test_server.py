@@ -255,6 +255,8 @@ def test_statistics_records_upload_and_consumer_access_events(tmp_path):
         body = statistics.json()
         assert body["uploads"]["stats-001"][0]["count"] == 1
         assert body["accesses"]["stats-001"][0]["count"] == 1
+        assert body["bucket_ms"] == 3600000
+        assert client.get(f"/api/statistics?start={start}&end={end}&bucket=60000").json()["bucket_ms"] == 3600000
         listed = client.get("/api/tokens").json()["tokens"]
         consumer_record = next(item for item in listed if item["token_value"] == consumer_token)
         assert consumer_record["access_count"] == 1

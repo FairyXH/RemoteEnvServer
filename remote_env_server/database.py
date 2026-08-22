@@ -399,7 +399,7 @@ class Database:
         return {int(row["token_id"]): int(row["count"]) for row in rows}
 
     def statistics(self, start_ms: int, end_ms: int, bucket_ms: int = 3600000) -> dict[str, Any]:
-        bucket_ms = max(60000, min(bucket_ms, 86400000))
+        bucket_ms = max(3600000, min(bucket_ms, 86400000))
         with self._lock:
             uploads = self._conn.execute(
                 "SELECT device_id, (occurred_at / ?) * ? AS bucket, COUNT(*) AS count FROM upload_events WHERE occurred_at>=? AND occurred_at<? GROUP BY device_id,bucket ORDER BY bucket",

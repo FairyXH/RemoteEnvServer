@@ -732,7 +732,7 @@ GET /api/statistics?start=<epoch_ms>&end=<epoch_ms>&bucket=<bucket_ms>
 - `start`：包含起点；epoch 毫秒。
 - `end`：不包含终点；epoch 毫秒。
 - 最大查询范围 366 天。
-- `bucket`：聚合桶大小，服务端限制在 60 秒到 24 小时。
+- `bucket`：聚合桶大小，服务端限制在 1 小时到 24 小时；数据面板当前按小时查询，7 天和 30 天仅减少横轴标签密度，不降低统计精度。
 
 响应：
 
