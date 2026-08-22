@@ -113,6 +113,15 @@ def test_dashboard_overview_devices_use_paginated_card_container(tmp_path):
         assert "overviewDevicesPageSize" in html
 
 
+def test_dashboard_token_cards_place_selection_and_copy_controls(tmp_path):
+    with make_client(tmp_path) as client:
+        html = client.get("/").text
+        assert "token-select" in html
+        assert "复制Token" in html
+        assert "token-copy" in html
+        assert "mgmt-check-tokens" in html
+
+
 def test_token_is_hashed_and_authentication_is_required(tmp_path):
     with make_client(tmp_path) as client:
         token = create_token(client, kind="consumer", label="android")
