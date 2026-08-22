@@ -190,7 +190,11 @@ class RemoteBus:
             "type": "data_result", "success": True, "device_id": envelope.device_id,
             "data_type": envelope.data_type, "sequence": envelope.sequence,
         })
-        await self.broadcast_environment(payload)
+        self.database.record_upload_event(
+            payload["device_id"], payload["data_type"], now_ms(),
+            len(json.dumps(payload, separators=(",", ":")).encode("utf-8")),
+        )
+        asyncio.create_task(self.broadcast_environment(payload))
 
     async def send_json(self, session: Session, payload: dict[str, Any]) -> bool:
         try:
@@ -209,6 +213,13 @@ class RemoteBus:
                 session.subscriptions.pop(device_id, None)
                 continue
             for payload in self.database.latest_for(device_id, data_types):
+                self.database.record_access_event(
+                    session.token_id,
+                    device_id,
+                    payload["data_type"],
+                    now_ms(),
+                    len(json.dumps(payload, separators=(",", ":")).encode("utf-8")),
+                )
                 await self.send_json(session, {**payload, "cached": True})
 
     async def handle_subscription(self, session: Session, message: dict[str, Any]) -> None:
@@ -231,6 +242,13 @@ class RemoteBus:
                 payload = dict(payload)
                 payload["cached"] = subscription.type != "refresh"
                 payload["refresh"] = subscription.type == "refresh"
+                self.database.record_access_event(
+                    session.token_id,
+                    subscription.device_id,
+                    payload["data_type"],
+                    now_ms(),
+                    len(json.dumps(payload, separators=(",", ":")).encode("utf-8")),
+                )
                 await self.send_json(session, payload)
         else:
             session.subscriptions.pop(subscription.device_id, None)
@@ -266,6 +284,13 @@ class RemoteBus:
                 and payload["data_type"] in session.subscriptions.get(payload["device_id"], set())
             ]
         for session in sessions:
+            self.database.record_access_event(
+                session.token_id,
+                payload["device_id"],
+                payload["data_type"],
+                now_ms(),
+                len(json.dumps(payload, separators=(",", ":")).encode("utf-8")),
+            )
             asyncio.create_task(self.send_json(session, {**payload, "cached": False}))
 
     def consumer_can_access(self, session: Session, device_id: str) -> bool:

@@ -119,6 +119,24 @@ class Database:
                     FOREIGN KEY(token_id) REFERENCES tokens(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_consumer_access_device ON consumer_access_devices(device_id);
+                CREATE TABLE IF NOT EXISTS access_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    token_id INTEGER NOT NULL,
+                    device_id TEXT NOT NULL,
+                    data_type TEXT NOT NULL,
+                    occurred_at INTEGER NOT NULL,
+                    payload_bytes INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS upload_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    device_id TEXT NOT NULL,
+                    data_type TEXT NOT NULL,
+                    occurred_at INTEGER NOT NULL,
+                    payload_bytes INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_access_events_time ON access_events(occurred_at);
+                CREATE INDEX IF NOT EXISTS idx_access_events_token ON access_events(token_id, occurred_at);
+                CREATE INDEX IF NOT EXISTS idx_upload_events_time ON upload_events(occurred_at);
                 """
             )
             device_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(devices)").fetchall()}
@@ -310,6 +328,46 @@ class Database:
                 "UPDATE devices SET online=1, last_seen=?, last_data=?, updated_at=? WHERE device_id=?",
                 (now_ms(), timestamp, now_ms(), device_id),
             )
+
+    def record_access_event(self, token_id: int, device_id: str, data_type: str, occurred_at: int, payload_bytes: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO access_events(token_id,device_id,data_type,occurred_at,payload_bytes) VALUES (?,?,?,?,?)",
+                (token_id, device_id, data_type, occurred_at, payload_bytes),
+            )
+
+    def record_upload_event(self, device_id: str, data_type: str, occurred_at: int, payload_bytes: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO upload_events(device_id,data_type,occurred_at,payload_bytes) VALUES (?,?,?,?)",
+                (device_id, data_type, occurred_at, payload_bytes),
+            )
+
+    def access_counts(self, start_ms: int, end_ms: int) -> dict[int, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT token_id, COUNT(*) AS count FROM access_events WHERE occurred_at>=? AND occurred_at<? GROUP BY token_id",
+                (start_ms, end_ms),
+            ).fetchall()
+        return {int(row["token_id"]): int(row["count"]) for row in rows}
+
+    def statistics(self, start_ms: int, end_ms: int, bucket_ms: int = 3600000) -> dict[str, Any]:
+        bucket_ms = max(60000, min(bucket_ms, 86400000))
+        with self._lock:
+            uploads = self._conn.execute(
+                "SELECT device_id, (occurred_at / ?) * ? AS bucket, COUNT(*) AS count FROM upload_events WHERE occurred_at>=? AND occurred_at<? GROUP BY device_id,bucket ORDER BY bucket",
+                (bucket_ms, bucket_ms, start_ms, end_ms),
+            ).fetchall()
+            accesses = self._conn.execute(
+                "SELECT device_id, (occurred_at / ?) * ? AS bucket, COUNT(*) AS count FROM access_events WHERE occurred_at>=? AND occurred_at<? GROUP BY device_id,bucket ORDER BY bucket",
+                (bucket_ms, bucket_ms, start_ms, end_ms),
+            ).fetchall()
+        def series(rows):
+            out: dict[str, list[dict[str, int]]] = {}
+            for row in rows:
+                out.setdefault(str(row["device_id"]), []).append({"bucket": int(row["bucket"]), "count": int(row["count"])})
+            return out
+        return {"start": start_ms, "end": end_ms, "bucket_ms": bucket_ms, "uploads": series(uploads), "accesses": series(accesses)}
 
     def list_devices(self) -> list[dict[str, Any]]:
         import json
