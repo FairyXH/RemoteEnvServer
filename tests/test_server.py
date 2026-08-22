@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import json
+import time
 
 from fastapi.testclient import TestClient
 
-from remote_env_server.app import create_app
+from remote_env_server.app import _totp_code, create_app
 
 
 def make_client(tmp_path):
@@ -62,6 +63,41 @@ def test_admin_setup_login_and_protected_api(tmp_path):
     assert client.get("/api/tokens").status_code == 200
     assert client.post("/admin/logout").status_code == 200
     assert client.get("/api/tokens").status_code == 401
+
+
+def test_totp_setup_and_login_enforcement(tmp_path):
+    with make_client(tmp_path) as client:
+        assert client.get("/admin/settings").json() == {"totp_enabled": False, "totp_tolerance": 0}
+        setup = client.post("/admin/settings/totp/setup")
+        assert setup.status_code == 200
+        body = setup.json()
+        assert body["qr"].startswith("data:image/png;base64,")
+        code = _totp_code(body["secret"], int(time.time() // 30))
+        assert client.post("/admin/settings/totp/enable", json={"secret": body["secret"], "code": code}).status_code == 200
+        assert client.post("/admin/settings", json={"totp_enabled": True, "totp_tolerance": 1}).status_code == 200
+        client.post("/admin/logout")
+        login = client.post("/admin/login", json={"password": "test-password-123"})
+        assert login.status_code == 428
+        login = client.post("/admin/login", json={"password": "test-password-123", "totp_code": "000000"})
+        assert login.status_code == 401
+        code = _totp_code(body["secret"], int(time.time() // 30))
+        assert client.post("/admin/login", json={"password": "test-password-123", "totp_code": code}).status_code == 200
+
+
+def test_totp_settings_require_configuration_when_enabled(tmp_path):
+    with make_client(tmp_path) as client:
+        response = client.post("/admin/settings", json={"totp_enabled": True, "totp_tolerance": 2})
+        assert response.status_code == 409
+def test_dashboard_exposes_totp_settings_page(tmp_path):
+    with make_client(tmp_path) as client:
+        html = client.get("/").text
+        assert html.count('id="view-settings"') == 1
+        assert html.count('id="view-data"') == 1
+        assert "启用双重登录验证 (TOTP)" in html
+        assert "双重登录验证 (TOTP) 时间漂移容忍度" in html
+        assert "openTotpSetup" in html
+        assert "totpTolerance" in html
+        assert "saveSettings" in html
 
 
 def test_device_crud_and_latest_data_api(tmp_path):

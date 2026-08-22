@@ -89,6 +89,9 @@ ws://<host>:8000/ws
 - 禁用或删除 Token 会关闭该 Token 的现有 WebSocket 会话。
 - Token 原文只在创建响应中返回；普通日志不记录 Token 原文。
 - 管理 API 需要管理员会话。
+- `/admin/settings` 返回 TOTP 启用状态与时间漂移容忍度。
+- 设置页提供 Authenticator 扫码启用流程：服务端生成 `otpauth://` URI 与二维码，必须验证正确的 6 位验证码后才保存密钥并启用。
+- 管理员登录密码正确且 TOTP 启用时，仍需输入当前 Authenticator 6 位验证码；容忍度支持禁用、30 秒和 60 秒。
 
 ## 目录
 

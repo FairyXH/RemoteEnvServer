@@ -196,6 +196,18 @@ class Database:
         except (ValueError, TypeError):
             return False
 
+    def get_server_config(self, key: str, default: str | None = None) -> str | None:
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM server_config WHERE key=?", (key,)).fetchone()
+        return str(row["value"]) if row is not None else default
+
+    def set_server_config(self, key: str, value: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO server_config(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+
     def create_token(self, *, kind: str, device_id: str | None, label: str) -> tuple[TokenRecord, str]:
         raw = TOKEN_PREFIX + secrets.token_urlsafe(32)
         created = now_ms()
