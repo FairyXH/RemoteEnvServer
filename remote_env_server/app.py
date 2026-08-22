@@ -446,7 +446,10 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
     @app.delete("/api/devices/{device_id}")
     async def delete_device(device_id: str, request: Request) -> dict[str, Any]:
         require_admin(request)
+        token_ids = [token.token_id for token in database.list_tokens() if token.device_id == device_id]
         database.delete_device(device_id)
+        for token_id in token_ids:
+            await bus.invalidate_token(token_id, reason="device deleted")
         return {"ok": True, "device_id": device_id}
 
     @app.get("/api/statistics")

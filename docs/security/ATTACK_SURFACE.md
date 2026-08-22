@@ -62,6 +62,7 @@
 5. `/api/tokens/{token_id}/note` 手工 `request.json()` 并把任意值转换为字符串；需要验证 null、数组/对象和 malformed JSON 的错误处理。
 6. 管理写接口依赖 Cookie，但当前代码未见 CSRF Token；SameSite=Strict 降低跨站风险，但需确认请求头/Origin 策略与浏览器场景。
 7. `main.py` 默认监听 `0.0.0.0`，而本次动态测试严格只访问 127.0.0.1；部署暴露面需在报告中单独保留。
+8. 删除设备会影响其绑定 Token 和活跃 WebSocket；该删除级联与会话失效必须作为同一管理操作验证。
 
 ## 既有安全控制
 

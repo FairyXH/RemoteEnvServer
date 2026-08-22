@@ -58,3 +58,44 @@ def test_batch_token_rejects_non_integer_ids_without_server_error(tmp_path):
     response = client.post("/api/tokens/batch", json={"ids": ["not-an-id"], "action": "disable"})
 
     assert response.status_code == 422
+
+
+def test_deleting_device_invalidates_active_collector_session(tmp_path):
+    client = admin_client(tmp_path)
+    token = client.post(
+        "/api/tokens",
+        json={"kind": "device", "device_id": "loadtest-delete-collector", "label": "delete"},
+    ).json()["token"]
+
+    with client.websocket_connect("/ws") as websocket:
+        websocket.send_json(
+            {
+                "type": "auth",
+                "role": "collector",
+                "token": token,
+                "device_id": "loadtest-delete-collector",
+                "device": {"name": "delete", "device_type": "test", "capabilities": []},
+            }
+        )
+        assert websocket.receive_json()["type"] == "auth_result"
+        websocket.receive_json()
+        assert client.delete("/api/devices/loadtest-delete-collector").status_code == 200
+        websocket.send_json(
+            {
+                "type": "environment_data",
+                "version": 1,
+                "device_id": "loadtest-delete-collector",
+                "data_type": "wifi",
+                "timestamp": 1760000000000,
+                "sequence": 1,
+                "data": {},
+            }
+        )
+        from starlette.websockets import WebSocketDisconnect
+
+        try:
+            websocket.receive_json()
+        except WebSocketDisconnect as disconnect:
+            assert disconnect.code == 4001
+        else:
+            raise AssertionError("deleted device session remained connected")

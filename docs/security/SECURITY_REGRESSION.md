@@ -7,6 +7,7 @@
   - malformed JSON 返回 4xx，不再 500/Traceback。
   - batch 设备拒绝 null、超长/错误类型字段和同批重复 `device_id`。
   - batch Token 的非整数 ID 返回 422，不再 500。
+  - 删除设备后，活跃 Collector WebSocket 以 4001 关闭，不能继续上传。
 - `tests/security/test_auth_security.py`
   - `X-Forwarded-For` 不能绕过本地登录失败计数。
   - Bearer 和 query 参数不能替代管理员 Cookie。
@@ -24,6 +25,7 @@
 - 运行时 Cookie：HttpOnly=True、Path=/；SameSite 由当前客户端未显示，但代码明确设置 `samesite="strict"`。
 - 登录错误 5 次后第 6 次返回 429；Forwarded header 不能换 IP 绕过。
 - `/api/tokens/{missing}/note`、malformed JSON、batch null/duplicate/non-int 输入均已建立最小复现并修复。
+- 删除设备后旧 Collector 会话失效的攻击已复现、修复并回归验证。
 - 已测试受控批量和 20 并发；未出现 5xx、timeout 或 SQLite locked。
 
 ## 尚未完全覆盖
