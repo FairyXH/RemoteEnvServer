@@ -128,4 +128,12 @@ class TokenAccessRequest(BaseModel):
         return sorted({value.strip() for value in values if value.strip()})
 
 
+class BatchActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[int | str] = Field(min_length=1, max_length=500)
+    action: str = Field(pattern="^(delete|enable|disable|authorize)$")
+    allow_all: bool = False
+    device_ids: list[str] = Field(default_factory=list, max_length=1000)
+
+
 AuthMessage.model_rebuild()

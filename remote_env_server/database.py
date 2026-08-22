@@ -224,6 +224,37 @@ class Database:
             rows = self._conn.execute("SELECT * FROM tokens ORDER BY id DESC").fetchall()
         return [self._token_from_row(row) for row in rows]
 
+    def list_tokens_page(self, *, query: str = "", kind: str | None = None, page: int = 1, page_size: int = 25) -> tuple[list[TokenRecord], int]:
+        page = max(1, page)
+        page_size = max(1, min(page_size, 100))
+        needle = f"%{query.strip()}%"
+        clauses = ["(token_value LIKE ? OR label LIKE ? OR note LIKE ? OR device_id LIKE ?)"]
+        params: list[Any] = [needle, needle, needle, needle]
+        if kind in {"device", "consumer"}:
+            clauses.append("kind=?")
+            params.append(kind)
+        where = " AND ".join(clauses)
+        with self._lock:
+            total = int(self._conn.execute(f"SELECT COUNT(*) FROM tokens WHERE {where}", params).fetchone()[0])
+            rows = self._conn.execute(
+                f"SELECT * FROM tokens WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                [*params, page_size, (page - 1) * page_size],
+            ).fetchall()
+        return [self._token_from_row(row) for row in rows], total
+
+    def list_devices_page(self, *, query: str = "", role: str | None = None, page: int = 1, page_size: int = 25) -> tuple[list[dict[str, Any]], int]:
+        all_devices = self.list_devices()
+        query = query.strip().lower()
+        filtered = [
+            item for item in all_devices
+            if (not role or item["role"] == role)
+            and (not query or any(query in str(item.get(key, "")).lower() for key in ("device_id", "name", "device_type")))
+        ]
+        page = max(1, page)
+        page_size = max(1, min(page_size, 100))
+        start = (page - 1) * page_size
+        return filtered[start:start + page_size], len(filtered)
+
     def set_token_note(self, token_id: int, note: str) -> None:
         with self._lock, self._conn:
             self._conn.execute("UPDATE tokens SET note=? WHERE id=?", (note[:500], token_id))

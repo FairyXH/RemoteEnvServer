@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from .bus import RemoteBus
 from .database import Database, now_ms
-from .models import AdminLoginRequest, AdminSetupRequest, DeviceCreateRequest, DeviceUpdateRequest, TokenAccessRequest, TokenCreateRequest, TokenToggleRequest
+from .models import AdminLoginRequest, AdminSetupRequest, BatchActionRequest, DeviceCreateRequest, DeviceUpdateRequest, TokenAccessRequest, TokenCreateRequest, TokenToggleRequest
 
 LOGGER = logging.getLogger("remote_env.api")
 
@@ -180,10 +180,69 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
         return {"stats": {**database.stats(), **bus.metrics}, "devices": database.list_devices(), "data_summary": database.data_summary()}
 
     @app.get("/api/devices")
-    async def devices(request: Request) -> dict[str, Any]:
+    async def devices(request: Request, q: str = "", role: str | None = None, page: int = 1, page_size: int = 25) -> dict[str, Any]:
         require_admin(request)
-        return {"devices": database.list_devices()}
+        rows, total = database.list_devices_page(query=q, role=role, page=page, page_size=page_size)
+        return {"devices": rows, "pagination": {"page": max(1, page), "page_size": min(max(1, page_size), 100), "total": total}}
 
+    @app.post("/api/tokens/batch")
+    async def batch_token_action(request: Request, payload: BatchActionRequest) -> dict[str, Any]:
+        require_admin(request)
+        ids = [int(value) for value in payload.ids]
+        if payload.action == "authorize":
+            known = {d["device_id"] for d in database.list_devices() if d["role"] == "collector"}
+            unknown = sorted(set(payload.device_ids) - known)
+            if unknown or (payload.allow_all and payload.device_ids):
+                raise HTTPException(status_code=422, detail="invalid authorization selection")
+            for token_id in ids:
+                if database.get_token(token_id).token_kind != "consumer":
+                    raise HTTPException(status_code=422, detail="authorize requires consumer tokens")
+                database.set_consumer_access(token_id, allow_all=payload.allow_all, device_ids=payload.device_ids)
+        else:
+            enabled = payload.action == "enable"
+            for token_id in ids:
+                database.get_token(token_id)
+                if payload.action == "delete":
+                    database.delete_token(token_id)
+                    await bus.invalidate_token(token_id, reason="token deleted")
+                else:
+                    database.set_token_enabled(token_id, enabled)
+                    if not enabled:
+                        await bus.invalidate_token(token_id)
+        return {"ok": True, "count": len(ids), "action": payload.action}
+
+    @app.get("/api/clients")
+    async def clients(request: Request, q: str = "", page: int = 1, page_size: int = 25) -> dict[str, Any]:
+        require_admin(request)
+        rows, total = database.list_devices_page(query=q, role="client", page=page, page_size=page_size)
+        return {"clients": rows, "pagination": {"page": max(1, page), "page_size": min(max(1, page_size), 100), "total": total}}
+
+    @app.get("/api/collectors")
+    async def collectors(request: Request, q: str = "", page: int = 1, page_size: int = 25) -> dict[str, Any]:
+        require_admin(request)
+        rows, total = database.list_devices_page(query=q, role="collector", page=page, page_size=page_size)
+        return {"collectors": rows, "pagination": {"page": max(1, page), "page_size": min(max(1, page_size), 100), "total": total}}
+
+    @app.post("/api/devices/batch")
+    async def create_devices_batch(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+        require_admin(request)
+        items = payload.get("items", [])
+        if not isinstance(items, list) or not items or len(items) > 500:
+            raise HTTPException(status_code=422, detail="items must contain 1..500 devices")
+        created = []
+        for item in items:
+            if not isinstance(item, dict) or item.get("role") not in {"collector", "client"}:
+                raise HTTPException(status_code=422, detail="invalid batch device")
+            device_id = str(item.get("device_id", "")).strip()
+            name = str(item.get("name", "")).strip() or device_id
+            if not device_id:
+                raise HTTPException(status_code=422, detail="device_id is required")
+            kind = "device" if item["role"] == "collector" else "consumer"
+            record, raw = database.create_token(kind=kind, device_id=device_id, label=name)
+            database.upsert_device(device_id=device_id, name=name, device_type=str(item.get("device_type", kind)),
+                                   capabilities=list(item.get("capabilities", [])), online=False, role=item["role"])
+            created.append({"id": record.token_id, "device_id": device_id, "role": item["role"], "token": raw})
+        return {"created": created, "count": len(created)}
     @app.post("/api/clients")
     async def create_client(request: Request, payload: DeviceCreateRequest) -> dict[str, Any]:
         require_admin(request)
@@ -238,9 +297,10 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
         return {"data": database.list_latest_data(device_id)}
 
     @app.get("/api/tokens")
-    async def tokens(request: Request) -> dict[str, Any]:
+    async def tokens(request: Request, q: str = "", kind: str | None = None, page: int = 1, page_size: int = 25) -> dict[str, Any]:
         require_admin(request)
         access_counts = database.access_counts(0, now_ms() + 1)
+        token_rows, total = database.list_tokens_page(query=q, kind=kind, page=page, page_size=page_size)
         return {
             "tokens": [
                 {
@@ -257,8 +317,9 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
                     "access": database.get_consumer_access(token.token_id) if token.token_kind == "consumer" else None,
                     "access_count": access_counts.get(token.token_id, 0),
                 }
-                for token in database.list_tokens()
-            ]
+                for token in token_rows
+            ],
+            "pagination": {"page": max(1, page), "page_size": min(max(1, page_size), 100), "total": total},
         }
 
     @app.post("/api/tokens")
