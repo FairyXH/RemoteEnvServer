@@ -131,12 +131,12 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "function json(url,opt)" in html
         assert "renderDevices" in html
         assert "Number(b.online)-Number(a.online)" in html
+        assert "<button onclick='editDevice" not in html
         assert "renderManagementTokens" in html
         assert "chartDeviceChecks" in html
         assert "colors[idx%colors.length]" in html
         assert "chartLegend" in html
-        assert "chartTooltip" in html
-        assert "updateChartHover" in html
+        assert "hideChartTooltip" in html
         assert "chartCrosshair" in html
         assert "loadData();" in html
         assert "previousIds=new Set(chartDeviceIds)" in html
