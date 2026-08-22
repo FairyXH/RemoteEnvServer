@@ -2,862 +2,756 @@
 
 版本：`v1`
 
-RemoteEnvServer 是一个通用远程环境数据总线。Collector（ESP32、Linux、Windows 或其他采集设备）通过 WebSocket 上传环境数据，Android ZhangVirtualEnv 作为 Consumer 订阅设备数据。
+RemoteEnvServer 是面向全平台、全设备的通用数据服务。任意设备可以通过 WebSocket 作为 Collector 上传数据，也可以作为 Consumer 订阅数据。服务端只负责认证、权限、传输、缓存和统计，不把数据生产者或消费者绑定到某个操作系统、硬件型号或具体业务项目。
 
-服务端负责：
+## 1. 传输与通用规则
 
-- Token 身份认证
-- 设备注册与在线状态
-- 环境数据校验
-- 最新数据缓存
-- Consumer 订阅与实时转发
-- Token 管理
-- Dashboard 与运行状态查询
+### 1.1 地址
 
-服务端不解析所有环境类型的业务字段。`data` 对象由对应的数据 Consumer 或 Provider 解释，因此新增 `gnss`、`sensor`、`nfc` 等类型时不需要修改核心传输机制。
-
-## 1. 地址与启动
-
-### HTTP 管理 API
-
-默认地址：
+HTTP 管理 API：
 
 ```text
-http://127.0.0.1:8000
+http://<host>:8000
 ```
 
-启动命令：
-
-```powershell
-uv run python main.py --host 0.0.0.0 --port 8000 --db .\data\remote_env.sqlite3
-```
-
-### WebSocket
+WebSocket 数据通道：
 
 ```text
 ws://<host>:8000/ws
 ```
 
-生产环境建议使用 TLS 反向代理：
+生产环境使用 TLS：
 
 ```text
 wss://<host>/ws
 ```
 
-生产环境不应将明文 `ws://` 直接暴露到公网。
+### 1.2 编码
 
-## 2. HTTP API 通用约定
+- HTTP 请求和响应：UTF-8 JSON。
+- WebSocket 消息：JSON Text Frame，不是二进制 Frame。
+- JSON 中不能直接传入任意二进制字节。
+- 所有二进制字段必须先编码为字符串，本文明确规定为 Base64 或 HEX。
+- 时间字段使用 Unix epoch 毫秒，类型为 JSON integer。
+- JSON 对象字段名使用 snake_case；服务端当前会保留 `data` 中的扩展字段。
+- 未知的数据类型可以直接使用新的 `data_type` 字符串，核心服务不需要修改。
 
-- 请求和响应均使用 UTF-8 JSON。
-- HTTP 管理 API 当前用于服务器管理和 Token 管理。
-- WebSocket 数据通道使用独立的 Consumer/Collector Token。
-- Token 原文只在创建时返回一次。
-- Token 列表接口不会返回 Token 原文，只返回元数据。
-- 时间字段统一使用 Unix epoch 毫秒。
+### 1.3 Token
 
-### 通用错误格式
+Token 原文只在创建时返回。Collector 和 Consumer 应在内存或安全凭据存储中保存 Token，不要写入普通日志。
 
-FastAPI 参数校验错误使用标准 HTTP 错误响应；业务错误通常为：
+## 2. 管理员 HTTP API
 
-```json
-{
-  "detail": "token not found"
-}
-```
+除 `/healthz`、`/admin/status`、登录/设置接口和 `/ws` 外，管理 API 都需要管理员 Cookie 会话。
 
-## 3. HTTP 管理 API
-
-管理页面首次访问时，如果数据库尚未设置管理员密码，会要求先设置密码；之后所有管理页面和管理 API 都需要管理员登录。
-## 3.1 管理员接口
+### 2.1 管理员状态
 
 ```http
-GET  /admin/status
-POST /admin/setup
-POST /admin/login
-POST /admin/logout
-GET  /admin/me
+GET /admin/status
 ```
 
-管理员密码要求至少 12 个字符。服务端使用 PBKDF2-HMAC-SHA256 派生存储，不保存明文密码。
-登录成功后通过 HttpOnly、SameSite=Strict Cookie 建立 8 小时管理会话。
-
-管理 API 在没有有效管理员会话时返回：
+响应：
 
 ```json
-{
-  "detail": "administrator login required"
-}
+{"configured": true}
 ```
 
-HTTP 状态码为 `401`。
+### 2.2 首次设置密码
 
-### 3.2 健康检查
+```http
+POST /admin/setup
+Content-Type: application/json
+```
+
+请求字段：
+
+| 字段 | 类型 | 必填 | 用途 |
+|---|---|---:|---|
+| `password` | string | 是 | 管理员密码，至少 12 个字符 |
+| `password_confirm` | string | 是 | 必须与 `password` 完全一致 |
+
+### 2.3 登录
+
+```http
+POST /admin/login
+Content-Type: application/json
+```
+
+```json
+{"password":"<管理员密码>"}
+```
+
+成功后设置 HttpOnly、SameSite=Strict 管理会话 Cookie。
+
+### 2.4 注销与当前用户
+
+```http
+POST /admin/logout
+GET /admin/me
+```
+
+### 2.5 健康检查
 
 ```http
 GET /healthz
 ```
 
-示例响应：
+响应中的 `stats` 用于服务存活和基础状态检查，不替代业务统计接口。
 
-```json
-{
-  "ok": true,
-  "stats": {
-    "devices": 2,
-    "online_devices": 1,
-    "latest_data": 3
-  }
-}
-```
+## 3. 设备管理 API
 
-### 3.2 Dashboard 页面
-
-```http
-GET /
-```
-
-返回轻量 Web 管理页面，显示：
-
-- 服务状态
-- 设备数量
-- 在线设备数量
-- 最新数据数量
-- 消息数量
-- 数据消息数量
-- 字节吞吐量
-- 错误数量
-- 设备列表
-
-### 3.3 Dashboard JSON 数据
-
-```http
-GET /api/dashboard
-```
-
-示例响应：
-
-```json
-{
-  "stats": {
-    "devices": 2,
-    "online_devices": 1,
-    "latest_data": 3,
-    "messages": 120,
-    "data_messages": 80,
-    "bytes": 45210,
-    "errors": 2
-  },
-  "devices": []
-}
-```
-
-### 3.4 获取设备列表
-
-管理器还支持以下设备管理接口：
+### 3.1 创建设备记录
 
 ```http
 POST /api/devices
-PUT /api/devices/{device_id}
-DELETE /api/devices/{device_id}
-GET /api/latest-data?device_id=<optional>
+Content-Type: application/json
 ```
 
-这些接口供后台管理器维护设备信息和查看最新环境数据。
+请求：
+
+```json
+{
+  "device_id": "collector-001",
+  "name": "实验室采集端",
+  "device_type": "linux",
+  "capabilities": ["bluetooth", "wifi"]
+}
+```
+
+| 字段 | 类型 | 必填 | 用途 |
+|---|---|---:|---|
+| `device_id` | string | 是 | 设备逻辑身份，1-128 字符；必须唯一 |
+| `name` | string | 是 | 展示名称 |
+| `device_type` | string | 是 | 平台或硬件类型，例如 `linux`、`windows`、`android`、`sensor-gateway` |
+| `capabilities` | string[] | 否 | 设备支持的数据类型；服务端会去空白、去重并排序 |
+
+### 3.2 获取设备
 
 ```http
 GET /api/devices
 ```
 
-示例响应：
+设备对象字段：
 
-```json
-{
-  "devices": [
-    {
-      "device_id": "esp32-001",
-      "name": "ESP32-001",
-      "device_type": "esp32",
-      "capabilities": ["bluetooth", "wifi"],
-      "online": true,
-      "last_seen": 1755745200123,
-      "last_data": 1755745199000
-    }
-  ]
-}
-```
-
-字段说明：
-
-| 字段 | 类型 | 说明 |
+| 字段 | 类型 | 用途 |
 |---|---|---|
-| `device_id` | string | 设备逻辑身份，不能用 Token 替代 |
-| `name` | string | 设备显示名称 |
-| `device_type` | string | 设备类型，例如 `esp32` |
-| `capabilities` | string[] | 支持的数据类型 |
-| `online` | boolean | 根据连接和心跳判断的在线状态 |
-| `last_seen` | integer/null | 最后心跳或数据时间 |
-| `last_data` | integer/null | 最后一次上传数据时间 |
+| `device_id` | string | 设备逻辑 ID |
+| `name` | string | 展示名称 |
+| `device_type` | string | 设备类型 |
+| `capabilities` | string[] | 能力列表 |
+| `role` | string | `collector` 或 `client` |
+| `online` | boolean | 当前在线状态 |
+| `remote` | string | 最近 WebSocket 连接的远端地址，可能为空 |
+| `last_seen` | integer/null | 最近心跳或连接活动时间，epoch 毫秒 |
+| `last_data` | integer/null | 最近上传数据中的时间字段 |
+| `data_count` | integer | 当前最新数据类型数量 |
+| `last_data_by_type` | object | 每个数据类型最近时间 |
 
-### 3.5 获取 Token 元数据
-
-需要管理员会话。后台管理页面会返回完整 `token_value`，用于后端管理员复制和运维；不应将该接口暴露到公网。
+### 3.3 修改和删除设备
 
 ```http
-GET /api/tokens
+PUT /api/devices/{device_id}
+DELETE /api/devices/{device_id}
 ```
 
-示例响应：
+删除设备会删除其最新数据和绑定的设备 Token。删除前应确认影响范围。
 
-```json
-{
-  "tokens": [
-    {
-      "id": 1,
-      "kind": "device",
-      "device_id": "esp32-001",
-      "label": "ESP32-001",
-      "enabled": true,
-      "created_at": 1755745200123,
-      "last_used_at": 1755745299000
-    }
-  ]
-}
+### 3.4 最新数据
+
+```http
+GET /api/latest-data
+GET /api/latest-data?device_id=collector-001
 ```
 
-注意：响应会返回后端管理器所保存的 `token_value`。这是后台管理页面的管理数据，不应将该接口暴露给普通用户或公网。
+返回当前缓存中的每个设备/数据类型最新 Envelope，不代表历史数据全集。
 
-### 3.6 创建 Token
+## 4. Token API
+
+### 4.1 创建 Token
 
 ```http
 POST /api/tokens
 Content-Type: application/json
 ```
 
-ESP32 必须创建 `kind=device` 的 Device Token，不能使用 Android 客户端使用的
-`kind=consumer` Token。Device Token 与 `device_id` 绑定。
-
-也可以直接在 Dashboard 的 **Create token** 区域填写 Device ID，然后点击
-**Create device token**。
-
-#### 创建 Consumer Token
-
-请求：
+Consumer Token：
 
 ```json
 {
   "kind": "consumer",
-  "label": "Android ZhangVirtualEnv"
+  "label": "数据客户端"
 }
 ```
 
-#### 创建设备 Token
-
-请求：
+Device Token：
 
 ```json
 {
   "kind": "device",
-  "device_id": "esp32-001",
-  "label": "ESP32-001"
+  "device_id": "collector-001",
+  "label": "采集端 Token"
 }
 ```
 
-示例响应：
+字段：
+
+| 字段 | 类型 | 必填 | 用途 |
+|---|---|---:|---|
+| `kind` | string | 是 | `consumer` 或 `device` |
+| `device_id` | string/null | `device` 必填 | 绑定 Collector 的固定设备 ID |
+| `label` | string | 否 | 管理展示名称 |
+
+创建响应：
 
 ```json
 {
-  "id": 2,
+  "id": 1,
   "kind": "device",
-  "device_id": "esp32-001",
-  "token": "rev1_xxxxxxxxxxxxxxxxxxxxxxxxx",
-  "fingerprint": "xxxxxxxxxxxx"
+  "device_id": "collector-001",
+  "token": "rev1_<secret>",
+  "fingerprint": "<12-char-fingerprint>"
 }
 ```
 
-安全要求：
+`token` 只在此响应返回。文档和日志中的 Token 使用 `<secret>` 或 `[REDACTED]`。
 
-- `kind=device` 时必须填写 `device_id`。
-- 服务端只保存 Token 的 SHA-256 hash。
-- `token` 原文只在创建响应中返回一次。
-- 普通日志不得记录 Token 原文。
+### 4.2 Token 列表
 
-### 3.7 启用或禁用 Token
+```http
+GET /api/tokens
+```
+
+Token 元数据包括：
+
+| 字段 | 类型 | 用途 |
+|---|---|---|
+| `id` | integer | Token 数据库 ID |
+| `kind` | string | Token 类型 |
+| `device_id` | string/null | 绑定设备或 Consumer 设备 ID |
+| `label` | string | Token 名称 |
+| `note` | string | 管理备注 |
+| `enabled` | boolean | 是否允许认证 |
+| `created_at` | integer | 创建时间 |
+| `last_used_at` | integer/null | 最近认证使用时间 |
+| `access_count` | integer | Consumer 实际接收数据事件数 |
+
+### 4.3 启用/禁用
 
 ```http
 POST /api/tokens/{token_id}/enabled
 Content-Type: application/json
 ```
 
+```json
+{"enabled":false}
+```
+
+禁用会拒绝新的认证，并关闭该 Token 的现有 WebSocket 会话。启用后，设备或客户端必须重新连接。
+
+### 4.4 编辑备注
+
+```http
+POST /api/tokens/{token_id}/note
+Content-Type: application/json
+```
+
+```json
+{"note":"办公室采集端"}
+```
+
+`note` 类型为 string，最多 500 个字符，只用于管理标记，不参与认证和授权。
+
+### 4.5 删除和撤销
+
+```http
+POST   /api/tokens/{token_id}/revoke
+DELETE /api/tokens/{token_id}
+```
+
+撤销和删除都会关闭现有会话。删除后 Token ID 和 Token 原文都不能恢复。
+
+### 4.6 Consumer 授权
+
+```http
+GET  /api/tokens/{token_id}/access
+POST /api/tokens/{token_id}/access
+```
+
 请求：
 
 ```json
 {
-  "enabled": false
+  "allow_all": false,
+  "device_ids": ["collector-001", "collector-002"]
 }
 ```
 
-响应：
-
-```json
-{
-  "ok": true
-}
-```
-
-禁用后，该 Token 无法用于新的 WebSocket 认证。
-
-### 3.8 撤销 Token
-
-```http
-POST /api/tokens/{token_id}/revoke
-```
-
-响应：
-
-```json
-{
-  "ok": true
-}
-```
-
-撤销操作会同时将 Token 设置为禁用状态，并记录撤销时间。撤销后的 Token 不应再次使用。
-
-### 3.9 删除 Token
-
-```http
-DELETE /api/tokens/{token_id}
-```
-
-响应：
-
-```json
-{
-  "ok": true
-}
-```
-
-删除 Token 不会删除对应的 Device 记录，也不会改变 `device_id`。
-
-## 4. WebSocket 通用约定
-
-连接地址：
-
-```text
-ws://<host>:8000/ws
-```
-
-或生产地址：
-
-```text
-wss://<host>/ws
-```
-
-连接建立后，客户端必须首先发送 `auth` 消息。认证成功前，不允许上传数据或订阅设备。
-
-消息使用 JSON Text Frame：
-
-```json
-{
-  "type": "message_type"
-}
-```
-
-### 4.1 Token 类型
-
-服务端定义两种 Token：
-
-| Token 类型 | WebSocket 角色 | 权限 |
+| 字段 | 类型 | 用途 |
 |---|---|---|
-| `consumer` | `consumer` | 获取设备列表、订阅和接收数据 |
-| `device` | `collector` | 注册绑定设备、上传环境数据 |
+| `allow_all` | boolean | `true` 表示允许访问所有已知 Collector |
+| `device_ids` | string[] | `allow_all=false` 时的设备白名单 |
 
-设备 Token 必须绑定一个固定的 `device_id`。Token 轮换不会改变设备逻辑身份。
+`allow_all=true` 时 `device_ids` 必须为空。新 Consumer 默认拒绝所有设备。授权会在设备列表、订阅、缓存回放和实时广播时重复校验。
 
-## 5. WebSocket 认证
+## 5. WebSocket 认证与生命周期
 
-### 5.1 Consumer 认证
+连接后第一条消息必须是认证消息。
 
-Android ZhangVirtualEnv 应发送：
+### 5.1 Consumer
 
 ```json
 {
   "type": "auth",
   "role": "consumer",
-  "token": "rev1_xxxxxxxxxxxxxxxxxxxxxxxxx"
+  "token": "rev1_<secret>"
 }
 ```
 
-### 5.2 Collector 认证
+Consumer 可选发送 `device_id` 和 `device` 元数据；服务端会为 Consumer 建立一个客户端设备记录。
 
-ESP32 或其他采集设备应发送：
+### 5.2 Collector
 
 ```json
 {
   "type": "auth",
   "role": "collector",
-  "token": "rev1_xxxxxxxxxxxxxxxxxxxxxxxxx",
-  "device_id": "esp32-001",
+  "token": "rev1_<secret>",
+  "device_id": "collector-001",
   "device": {
-    "name": "ESP32-001",
-    "device_type": "esp32",
-    "capabilities": ["bluetooth", "wifi"]
+    "name": "通用采集端",
+    "device_type": "linux",
+    "capabilities": ["bluetooth", "wifi", "cell"]
   }
 }
 ```
 
-字段说明：
+| 字段 | 类型 | 必填 | 用途 |
+|---|---|---:|---|
+| `type` | string | 是 | 固定 `auth` |
+| `role` | string | 是 | `consumer` 或 `collector` |
+| `token` | string | 是 | 对应 Token |
+| `device_id` | string | Collector 必填 | 必须与 Device Token 绑定 ID 一致 |
+| `device` | object | Collector 必填 | 设备名称、类型和能力 |
+| `device.name` | string | 是 | 展示名称 |
+| `device.device_type` | string | 是 | 平台/硬件类型 |
+| `device.capabilities` | string[] | 否 | 能力列表 |
 
-| 字段 | 必填 | 说明 |
-|---|---|---|
-| `type` | 是 | 固定为 `auth` |
-| `role` | 是 | `consumer` 或 `collector` |
-| `token` | 是 | 对应角色 Token |
-| `device_id` | Collector 必填 | 必须与 Token 绑定的设备 ID 一致 |
-| `device` | Collector 必填 | 设备注册信息 |
+成功响应：
 
-### 5.3 认证成功
+```json
+{"type":"auth_result","success":true,"role":"collector","server_time":1760000000000}
+```
+
+随后发送 `device_list`。
+
+认证失败：
 
 ```json
 {
-  "type": "auth_result",
-  "success": true,
-  "role": "consumer",
-  "server_time": 1755745200123
+  "type":"error",
+  "code":"invalid_token",
+  "message":"authentication failed",
+  "retryable":false
 }
 ```
 
-认证成功后，服务端会发送当前设备列表：
+## 6. Consumer 订阅
 
-```json
-{
-  "type": "device_list",
-  "devices": []
-}
-```
-
-### 5.4 认证失败
-
-```json
-{
-  "type": "error",
-  "code": "invalid_token",
-  "message": "authentication failed",
-  "retryable": false
-}
-```
-
-常见原因：
-
-- Token 不存在
-- Token 已禁用
-- Token 已撤销
-- Consumer 使用了 Device Token
-- Collector 使用了 Consumer Token
-- `device_id` 与 Token 绑定关系不匹配
-
-## 6. 设备列表消息
-
-服务端在以下情况下发送 `device_list`：
-
-- Consumer 认证成功
-- Collector 上线
-- Collector 断开
-- 设备状态发生变化
-
-格式：
-
-```json
-{
-  "type": "device_list",
-  "devices": [
-    {
-      "device_id": "esp32-001",
-      "name": "ESP32-001",
-      "device_type": "esp32",
-      "capabilities": ["bluetooth", "wifi", "cell"],
-      "online": true,
-      "last_seen": 1755745200123,
-      "last_data": 1755745199000
-    }
-  ]
-}
-```
-
-设备列表为空是合法状态，不代表服务器异常。
-
-## 7. Consumer 订阅
-
-### 7.1 订阅设备
+订阅：
 
 ```json
 {
   "type": "subscribe",
-  "device_id": "esp32-001",
+  "device_id": "collector-001",
   "data_types": ["bluetooth", "wifi", "cell"]
 }
 ```
 
-`data_types` 使用协议名称：
+| 字段 | 类型 | 用途 |
+|---|---|---|
+| `type` | string | `subscribe`、`unsubscribe` 或 `refresh` |
+| `device_id` | string | 目标 Collector |
+| `data_types` | string[] | 要接收的数据类型 |
 
-- `bluetooth`：蓝牙环境
-- `wifi`：WiFi 环境
-- `cell`：基站环境
-
-### 7.2 订阅确认
-
-```json
-{
-  "type": "subscription_result",
-  "success": true,
-  "device_id": "esp32-001",
-  "data_types": ["bluetooth", "cell", "wifi"]
-}
-```
-
-如果服务器已有缓存数据，订阅后会先发送缓存数据，再发送实时更新。
-
-### 7.3 取消订阅
+服务端响应：
 
 ```json
 {
-  "type": "unsubscribe",
-  "device_id": "esp32-001",
-  "data_types": ["bluetooth", "wifi", "cell"]
+  "type":"subscription_result",
+  "success":true,
+  "device_id":"collector-001",
+  "data_types":["bluetooth","cell","wifi"]
 }
 ```
 
-Android 切换设备时应先取消旧设备订阅，再订阅新设备，并清理旧 Provider 状态。
+`subscribe` 和 `refresh` 可能立即返回缓存数据。实时上传会广播给所有通过授权且订阅了对应 `data_type` 的 Consumer。
 
-## 8. 环境数据上传
+## 7. 环境数据上传：通用 Envelope
 
-只有已经通过认证的 Collector 可以上传环境数据。
-
-### 8.1 通用 Envelope
+只有认证成功的 Collector 可以发送 `environment_data`。
 
 ```json
 {
   "type": "environment_data",
   "version": 1,
-  "device_id": "esp32-001",
+  "device_id": "collector-001",
   "data_type": "bluetooth",
-  "timestamp": 1755745200123,
-  "sequence": 18291,
+  "timestamp": 1760000000123,
+  "sequence": 42,
   "data": {}
 }
 ```
 
 字段说明：
 
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `type` | string | 固定为 `environment_data` |
-| `version` | integer | 当前为 `1` |
-| `device_id` | string | 必须等于认证时的设备 ID |
-| `data_type` | string | 数据类型标识 |
-| `timestamp` | integer | Unix epoch 毫秒 |
-| `sequence` | integer | 每个设备和数据类型单调递增 |
-| `data` | object | 类型专属数据，服务器保留原始内容 |
+| 字段 | JSON 类型 | 必填 | 约束与用途 |
+|---|---|---:|---|
+| `type` | string | 是 | 固定为 `environment_data` |
+| `version` | integer | 是 | 当前协议版本为 `1` |
+| `device_id` | string | 是 | 必须等于 Collector 认证时的设备 ID |
+| `data_type` | string | 是 | 数据类型，例如 `bluetooth`、`wifi`、`cell`；可扩展 |
+| `timestamp` | integer | 是 | 采集数据时间，Unix epoch 毫秒；不是字符串 |
+| `sequence` | integer | 是 | 每个 `(device_id,data_type)` 单调递增；旧序号会被拒绝 |
+| `data` | object | 是 | 类型专属 JSON 对象；空结果也应传空数组 |
 
-### 8.2 Bluetooth 数据
+服务端行为：
 
-```json
-{
-  "type": "environment_data",
-  "version": 1,
-  "device_id": "esp32-001",
-  "data_type": "bluetooth",
-  "timestamp": 1755745200123,
-  "sequence": 18291,
-  "data": {
-    "raw": "base64-or-vendor-data",
-    "devices": [
-      {
-        "name": "Beacon-001",
-        "address": "AA:BB:CC:DD:EE:FF",
-        "rssi": -65,
-        "uuid": "0000180d-0000-1000-8000-00805f9b34fb",
-        "manufacturer_data": "...",
-        "service_data": "..."
-      }
-    ]
-  }
-}
-```
+1. 校验 Envelope。
+2. 校验 `device_id` 与认证身份一致。
+3. 校验该设备/数据类型的 `sequence` 大于缓存序号。
+4. 保存最新数据和上传事件。
+5. 返回 `data_result`。
+6. 广播给所有匹配授权和订阅条件的 Consumer。
 
-Android 适配现有 `ble` 引擎时，将协议类型 `bluetooth` 映射为本地引擎类型 `ble`。
-
-### 8.3 WiFi 数据
+成功确认：
 
 ```json
 {
-  "type": "environment_data",
-  "version": 1,
-  "device_id": "esp32-001",
-  "data_type": "wifi",
-  "timestamp": 1755745200123,
-  "sequence": 8,
-  "data": {
-    "raw": "vendor-raw-data",
-    "networks": [
-      {
-        "ssid": "TestWiFi",
-        "bssid": "11:22:33:44:55:66",
-        "rssi": -52,
-        "frequency": 2412,
-        "capabilities": "[WPA2-PSK-CCMP]"
-      }
-    ]
-  }
+  "type":"data_result",
+  "success":true,
+  "device_id":"collector-001",
+  "data_type":"bluetooth",
+  "sequence":42
 }
 ```
 
-### 8.4 Cell 数据
+### 7.1 二进制字段的强制编码规则
 
-```json
-{
-  "type": "environment_data",
-  "version": 1,
-  "device_id": "esp32-001",
-  "data_type": "cell",
-  "timestamp": 1755745200123,
-  "sequence": 5,
-  "data": {
-    "raw": "vendor-raw-data",
-    "entries": [
-      {
-        "type": "LTE",
-        "mcc": 460,
-        "mnc": 11,
-        "tac": 12345,
-        "ci": 240160428,
-        "pci": 428,
-        "rsrp": -95
-      }
-    ]
-  }
-}
-```
+JSON 不能直接表示任意二进制字节。本 API 对二进制字段采用以下规则：
 
-### 8.5 空数据
+- **完整原始字节**：使用 `raw` 字段，值为标准 Base64 字符串。
+- **诊断或人工查看表示**：使用 `raw_hex` 或兼容字段 `rawHex`，值为偶数长度的十六进制字符串；每两个 HEX 字符表示一个字节，不带 `0x` 前缀。
+- **长度**：使用 `raw_length` 或兼容字段 `rawLength`，值为原始二进制字节数，不是 Base64 字符串长度，也不是 HEX 字符数。
+- `raw`、`raw_hex/rawHex`、`raw_length/rawLength` 必须描述同一份原始字节；若同时发送，长度必须一致。
+- `manufacturer_data`、`service_data` 可以使用结构化对象；其中每个 value 若表示原始字节，必须明确使用 Base64 字符串，不能把二进制直接塞进 JSON。
+- 本服务当前保留 `manufacturerData`/`serviceData` 与 `rawHex`/`rawLength` 兼容命名；跨平台新实现推荐使用文档中的 snake_case 命名，并由 Consumer 同时兼容两种命名。
 
-某个数据类型没有结果时，应发送空数组，而不是省略整个数据对象：
+## 8. Bluetooth 数据格式
 
-```json
-{
-  "type": "environment_data",
-  "version": 1,
-  "device_id": "esp32-001",
-  "data_type": "wifi",
-  "timestamp": 1755745200123,
-  "sequence": 9,
-  "data": {
-    "raw": "...",
-    "networks": []
-  }
-}
-```
-
-空数据表示当前没有发现结果，不表示设备失效或离线。
-
-## 9. 环境数据转发
-
-Consumer 订阅后，服务端发送：
-
-```json
-{
-  "type": "environment_data",
-  "version": 1,
-  "device_id": "esp32-001",
-  "data_type": "bluetooth",
-  "timestamp": 1755745200123,
-  "sequence": 18291,
-  "data": {
-    "devices": []
-  },
-  "cached": false
-}
-```
-
-字段 `cached`：
-
-| 值 | 说明 |
-|---|---|
-| `true` | 这是订阅时从 SQLite 最新缓存恢复的数据 |
-| `false` | 这是 Collector 上传后实时转发的数据 |
-
-## 10. Sequence 规则
-
-Sequence 在每个设备和每个数据类型内独立判断。
-
-例如：
+`data_type` 必须为：
 
 ```text
-esp32-001 / bluetooth: 1, 2, 3, 4
-esp32-001 / wifi:      1, 2, 3
-esp32-002 / bluetooth: 1, 2
+bluetooth
 ```
 
-服务端只接受比当前缓存更大的 Sequence。旧数据会收到：
+推荐请求：
 
 ```json
 {
-  "type": "error",
-  "code": "sequence_rejected",
-  "message": "sequence is not newer",
-  "retryable": true
+  "type":"environment_data",
+  "version":1,
+  "device_id":"collector-001",
+  "data_type":"bluetooth",
+  "timestamp":1760000000123,
+  "sequence":42,
+  "data":{
+    "devices":[
+      {
+        "name":"Beacon-001",
+        "address":"AA:BB:CC:DD:EE:FF",
+        "rssi":-65,
+        "mode":"dual",
+        "classic_rssi":-68,
+        "class_of_device":2360324,
+        "tx_power":-4,
+        "service_uuids":["0000180d-0000-1000-8000-00805f9b34fb"],
+        "manufacturer_data":{
+          "76":"EjQ="
+        },
+        "service_data":{
+          "0000180d-0000-1000-8000-00805f9b34fb":"AQIDBA=="
+        },
+        "raw":"AgEGCv9MAAIVyRGrI7+gVP5VHmrmAAHF",
+        "raw_hex":"0201060AFF4C0002151112131415161718190001C5",
+        "raw_length":24
+      }
+    ]
+  }
 }
 ```
 
-Sequence 被拒绝不会删除当前有效缓存。
+Bluetooth 字段：
 
-## 11. 心跳与 Pong
+| 字段 | JSON 类型 | 含义与传递方式 |
+|---|---|---|
+| `devices` | object[] | 本次扫描发现的设备列表 |
+| `name` | string/null | 广播名称或平台解析出的名称；未知时可为 `null` |
+| `address` | string | 蓝牙地址文本，通常为冒号分隔 MAC；隐私地址按采集端实际值传输 |
+| `rssi` | integer | 当前接收信号强度，单位 dBm，通常为负数 |
+| `mode` | string/null | `ble`、`classic` 或 `dual`；仅用于说明设备能力/来源 |
+| `classic_rssi` | integer/null | 经典蓝牙链路 RSSI，单位 dBm；未知时为 `null` |
+| `class_of_device` | integer/null | Bluetooth Class of Device 原始数值，不是字符串名称 |
+| `tx_power` | integer/null | 广播或发射功率，单位 dBm |
+| `uuid` | string/null | 单个服务或 Beacon UUID 的文本形式 |
+| `service_uuids` | string[] | 服务 UUID 文本数组 |
+| `manufacturer_data` | object | 厂商 ID 到厂商原始字节的映射；key 推荐为十进制厂商 ID 字符串，value 必须是 Base64 |
+| `manufacturerData` | object | `manufacturer_data` 的兼容 camelCase 名称 |
+| `service_data` | object | Service UUID 到原始 service data 字节的映射；value 必须是 Base64 |
+| `serviceData` | object | `service_data` 的兼容 camelCase 名称 |
+| `raw` | string | **完整 ScanRecord/广告记录字节的标准 Base64**，不是名称、不是 JSON、不是 Base64URL、不是截断的 manufacturer data |
+| `raw_hex` / `rawHex` | string | 与 `raw` 相同字节的 HEX 诊断表示，不带 `0x` |
+| `raw_length` / `rawLength` | integer | `raw` 解码后的字节数 |
 
-服务端底层 WebSocket 会使用 Ping/Pong 保活。客户端还可以发送应用层心跳：
+### raw 到底是什么
+
+`raw` 是采集端拿到的完整蓝牙扫描记录字节序列，例如 BLE Advertisement/Scan Response 中按 AD 结构排列的原始记录。上传时：
+
+1. 取得原始 byte array；
+2. 使用标准 Base64 编码；
+3. 将编码结果作为 JSON string 放入 `devices[i].raw`。
+
+Python：
+
+```python
+import base64
+raw = base64.b64encode(raw_bytes).decode("ascii")
+```
+
+Java/Kotlin：
+
+```kotlin
+val raw = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+```
+
+不要上传：
+
+```json
+{"raw":[2,1,6]}
+```
+
+也不要把以下内容误当完整 RAW：
+
+- 只有 Manufacturer Specific Data 的 payload；
+- 只有 UUID 的结构化对象；
+- 设备名称字符串；
+- Base64URL（`-`、`_` 替代 `+`、`/`）但未明确约定；
+- 已截断的 ScanRecord。
+
+如果采集库只能得到 manufacturer data，仍可以上传 `manufacturer_data`，但不得声称它是完整 `raw`；此时应省略 `raw` 或明确标记原始记录不可用。
+
+### manufacturer_data 是什么
+
+`manufacturer_data` 是蓝牙 Manufacturer Specific Data AD 结构中的厂商自定义 payload，不等于完整广播。它是一个映射：
+
+```json
+"manufacturer_data": {
+  "76": "EjQ="
+}
+```
+
+- `76` 是厂商 ID 的十进制字符串示例；
+- `EjQ=` 是原始 payload bytes 的标准 Base64；
+- 不要把 Base64 解码后的二进制直接放入 JSON；
+- 如果需要可读诊断，可以额外增加 `manufacturer_data_hex`，但它不能替代 Base64 规范字段。
+
+### service_data 是什么
+
+`service_data` 是按 Service UUID 组织的服务数据 AD payload：
+
+```json
+"service_data": {
+  "0000180d-0000-1000-8000-00805f9b34fb": "AQIDBA=="
+}
+```
+
+- key 是 Service UUID 文本；
+- value 是该服务数据原始 bytes 的标准 Base64；
+- 它不是完整 ScanRecord；
+- 多个 Service UUID 可以同时存在。
+
+### 空蓝牙结果
+
+```json
+"data": {"devices": []}
+```
+
+仍然必须递增 `sequence` 并发送完整 Envelope。
+
+## 9. WiFi 数据格式
+
+`data_type`：
+
+```text
+wifi
+```
 
 ```json
 {
-  "type": "heartbeat",
-  "timestamp": 1755745200123
+  "type":"environment_data",
+  "version":1,
+  "device_id":"collector-001",
+  "data_type":"wifi",
+  "timestamp":1760000000123,
+  "sequence":8,
+  "data":{
+    "raw":"c2Nhbi1yZXN1bHQ=",
+    "networks":[
+      {
+        "ssid":"ExampleWiFi",
+        "bssid":"11:22:33:44:55:66",
+        "rssi":-52,
+        "frequency":2412,
+        "capabilities":"[WPA2-PSK-CCMP]"
+      }
+    ]
+  }
 }
 ```
 
-服务端响应：
+| 字段 | JSON 类型 | 用途 |
+|---|---|---|
+| `raw` | string/null | 若表示原始扫描结果，必须是原始 bytes 的标准 Base64；若只是文本摘要，应改用明确的 `raw_text`，不要伪装成二进制 raw |
+| `networks` | object[] | 扫描到的 WiFi 网络 |
+| `ssid` | string/null | 网络名称；不可见 SSID 可为空字符串 |
+| `bssid` | string/null | AP MAC 文本 |
+| `rssi` | integer/null | 信号强度 dBm |
+| `frequency` | integer/null | 频率 MHz，例如 2412、5180 |
+| `capabilities` | string/null | 平台返回的能力描述 |
+
+空结果：`"networks": []`。
+
+## 10. Cell 数据格式
+
+`data_type`：
+
+```text
+cell
+```
 
 ```json
 {
-  "type": "pong",
-  "timestamp": 1755745200123,
-  "server_time": 1755745200124
+  "type":"environment_data",
+  "version":1,
+  "device_id":"collector-001",
+  "data_type":"cell",
+  "timestamp":1760000000123,
+  "sequence":5,
+  "data":{
+    "raw":"AQID",
+    "entries":[
+      {
+        "type":"LTE",
+        "mcc":460,
+        "mnc":11,
+        "tac":12345,
+        "ci":240160428,
+        "pci":428,
+        "rsrp":-95
+      }
+    ]
+  }
 }
 ```
 
-也支持简单 Ping：
+| 字段 | JSON 类型 | 用途 |
+|---|---|---|
+| `raw` | string/null | 若为二进制原始数据，必须是标准 Base64；不能直接传 byte array |
+| `entries` | object[] | 小区条目；可以包含 LTE、NR、WCDMA、GSM 等不同类型 |
+| `type` | string | 无线制式或平台类型 |
+| `mcc` | integer/string | 移动国家码；跨平台保持同一类型，推荐 integer |
+| `mnc` | integer/string | 移动网络码；推荐 integer |
+| `tac` | integer/null | LTE/NR 跟踪区码 |
+| `ci` | integer/null | LTE Cell Identity |
+| `nci` | integer/null | NR Cell Identity，可能超过 32 位，JSON 中使用 integer |
+| `pci` | integer/null | 物理小区 ID |
+| `lac` | integer/null | GSM/WCDMA 位置区码 |
+| `cid` | integer/null | GSM/WCDMA 小区 ID |
+| `arfcn` | integer/null | 信道号 |
+| `rsrp` | integer/null | 参考信号接收功率 dBm |
+| `rsrq` | integer/null | 参考信号接收质量 dB |
+| `rssi` | integer/null | 接收信号强度 |
+
+未知字段可保留在 entry 中，服务端不会丢弃 `data` 内扩展字段。空结果：`"entries": []`。
+
+## 11. 心跳与刷新
+
+心跳：
+
+```json
+{"type":"heartbeat","timestamp":1760000000123}
+```
+
+或：
+
+```json
+{"type":"ping"}
+```
+
+服务端返回 `pong`，并更新连接活跃时间。Consumer 的 `ping` 还会触发已授权订阅的缓存回放。
+
+刷新：
 
 ```json
 {
-  "type": "ping"
+  "type":"refresh",
+  "device_id":"collector-001",
+  "data_types":["bluetooth","wifi"]
 }
 ```
+
+## 12. 错误与重试
+
+常见错误：
+
+| code | 含义 | 是否可重试 |
+|---|---|---:|
+| `invalid_message` | JSON 或字段校验失败 | 否，修正数据后再发 |
+| `invalid_token` | Token 无效、禁用或撤销 | 否，重新获取有效 Token |
+| `access_denied` | Consumer 未获授权 | 否，等待管理员授权 |
+| `sequence_rejected` | 序号不大于缓存序号 | 否，修正本地序号 |
+| `rate_limited` | 上传频率超过限制 | 是，退避后重试 |
+| `payload_too_large` | 消息超过服务端大小限制 | 否，应拆分或压缩业务数据 |
+| `unknown_device` | 上传设备 ID 与认证身份不一致 | 否，修正身份绑定 |
+
+## 13. 统计接口
+
+```http
+GET /api/statistics?start=<epoch_ms>&end=<epoch_ms>&bucket=<bucket_ms>
+```
+
+- `start`：包含起点；epoch 毫秒。
+- `end`：不包含终点；epoch 毫秒。
+- 最大查询范围 366 天。
+- `bucket`：聚合桶大小，服务端限制在 60 秒到 24 小时。
 
 响应：
 
 ```json
 {
-  "type": "pong",
-  "server_time": 1755745200124
-}
-```
-
-客户端应在断线后：
-
-1. 使用指数退避重连
-2. 重新发送认证消息
-3. 重新获取设备列表
-4. 恢复之前的设备订阅
-
-## 12. 错误码
-
-| 错误码 | 说明 | 是否建议重试 |
-|---|---|---:|
-| `unauthorized` | 当前角色没有执行该操作的权限 | 否 |
-| `invalid_token` | Token 不正确、禁用或已撤销 | 否 |
-| `invalid_message` | JSON 或字段校验失败 | 修正消息后 |
-| `unknown_device` | Device ID 不存在或与 Token 不匹配 | 否 |
-| `rate_limited` | 超过设备数据上传频率限制 | 是 |
-| `payload_too_large` | 消息超过最大大小 | 否，缩小消息 |
-| `sequence_rejected` | Sequence 不是更新值 | 否，修正 Sequence |
-| `server_busy` | 服务端资源暂时不可用 | 是 |
-
-错误格式：
-
-```json
-{
-  "type": "error",
-  "code": "invalid_message",
-  "message": "详细错误信息",
-  "retryable": false
-}
-```
-
-## 13. 限制与安全
-
-当前默认限制：
-
-- 单条 WebSocket JSON 消息最大约 `1 MiB`
-- 单设备默认每分钟最多约 `60` 条数据消息
-- `data_type` 最长 `64` 个字符
-- 单次订阅最多 `32` 个数据类型
-- Token 最大长度 `512` 个字符
-- Device ID 最大长度 `128` 个字符
-
-安全要求：
-
-- 禁止匿名上传
-- Device Token 必须绑定 Device ID
-- Token 使用安全随机数生成
-- SQLite 只保存 Token hash
-- 日志中不输出 Token 原文
-- 生产环境使用 `wss://`
-- 不应通过 URL Query 参数传递 Token
-- 设备切换时清理旧订阅和旧 Provider 数据
-- 远程服务器断开不能阻塞 Android Hook 或导致模块崩溃
-
-## 14. Android ZhangVirtualEnv 对接说明
-
-Android 侧推荐调用顺序：
-
-```text
-连接 WebSocket
-    -> auth consumer
-    -> 接收 device_list
-    -> subscribe device_id
-    -> 接收 environment_data
-    -> 按 data_type 转换为现有 EnvStateEngine 数据
-    -> 通过 ApiClient 写入 Backend
-    -> 现有 EnvStateCache / Hook 使用数据
-```
-
-协议类型与现有引擎类型的映射：
-
-| 协议类型 | ZhangVirtualEnv 引擎类型 |
-|---|---|
-| `bluetooth` | `ble` |
-| `wifi` | `wifi` |
-| `cell` | `cell` |
-
-远程接管应按类型独立进行：
-
-```text
-Remote Bluetooth = ON -> 接管 ble
-Remote WiFi      = OFF -> 保持本地 wifi
-Remote Cell      = ON -> 接管 cell
-```
-
-远程类型没有新数据时，不应立即用空对象覆盖本地或上一份有效远程数据。
-
-## 15. 兼容性与扩展
-
-新增数据类型只需要发送新的 `data_type`：
-
-```json
-{
-  "type": "environment_data",
-  "version": 1,
-  "device_id": "linux-collector-001",
-  "data_type": "gnss",
-  "timestamp": 1755745200123,
-  "sequence": 1,
-  "data": {
-    "raw": "...",
-    "satellites": []
+  "start": 1760000000000,
+  "end": 1760086400000,
+  "bucket_ms": 3600000,
+  "uploads": {
+    "collector-001": [
+      {"bucket":1760000000000,"count":12}
+    ]
+  },
+  "accesses": {
+    "collector-001": [
+      {"bucket":1760000000000,"count":24}
+    ]
   }
 }
 ```
 
-服务端核心会执行通用字段校验、缓存和路由，不要求修改数据库表或 WebSocket 核心逻辑。
-
-## 16. 相关文档
-
-- [项目 README](../README.md)
-- [协议设计与架构说明](../../ZhangVirtualEnv/docs/remote-environment/protocol.md)
-- [ESP32 示例](../esp32/README.md)
+`uploads` 统计成功接收的上传事件；`accesses` 统计服务端实际发送给 Consumer 的数据事件，包括实时广播和缓存回放。
