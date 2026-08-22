@@ -327,7 +327,10 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/tokens/batch")
     async def batch_token_action(request: Request, payload: BatchActionRequest) -> dict[str, Any]:
         require_admin(request)
-        ids = [int(value) for value in payload.ids]
+        try:
+            ids = [int(value) for value in payload.ids]
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="ids must contain integer token IDs")
         if payload.action == "authorize":
             known = {d["device_id"] for d in database.list_devices() if d["role"] == "collector"}
             unknown = sorted(set(payload.device_ids) - known)
@@ -368,18 +371,42 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
         items = payload.get("items", [])
         if not isinstance(items, list) or not items or len(items) > 500:
             raise HTTPException(status_code=422, detail="items must contain 1..500 devices")
-        created = []
+        normalized_items: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
         for item in items:
             if not isinstance(item, dict) or item.get("role") not in {"collector", "client"}:
                 raise HTTPException(status_code=422, detail="invalid batch device")
-            device_id = str(item.get("device_id", "")).strip()
-            name = str(item.get("name", "")).strip() or device_id
-            if not device_id:
-                raise HTTPException(status_code=422, detail="device_id is required")
+            device_id = item.get("device_id")
+            name = item.get("name", "")
+            device_type = item.get("device_type", "")
+            capabilities = item.get("capabilities", [])
+            if not isinstance(device_id, str) or not 1 <= len(device_id.strip()) <= 128:
+                raise HTTPException(status_code=422, detail="device_id must be a 1..128 character string")
+            if not isinstance(name, str) or len(name) > 128:
+                raise HTTPException(status_code=422, detail="name must be a string of at most 128 characters")
+            if not isinstance(device_type, str) or not 1 <= len(device_type.strip()) <= 64:
+                raise HTTPException(status_code=422, detail="device_type must be a 1..64 character string")
+            if not isinstance(capabilities, list) or len(capabilities) > 64 or not all(isinstance(value, str) for value in capabilities):
+                raise HTTPException(status_code=422, detail="capabilities must be a list of at most 64 strings")
+            device_id = device_id.strip()
+            if device_id in seen_ids:
+                raise HTTPException(status_code=409, detail="duplicate device_id in batch")
+            seen_ids.add(device_id)
+            normalized_items.append({
+                **item,
+                "device_id": device_id,
+                "name": name.strip() or device_id,
+                "device_type": device_type.strip(),
+                "capabilities": capabilities,
+            })
+        created = []
+        for item in normalized_items:
+            device_id = item["device_id"]
+            name = item["name"]
             kind = "device" if item["role"] == "collector" else "consumer"
             record, raw = database.create_token(kind=kind, device_id=device_id, label=name)
-            database.upsert_device(device_id=device_id, name=name, device_type=str(item.get("device_type", kind)),
-                                   capabilities=list(item.get("capabilities", [])), online=False, role=item["role"])
+            database.upsert_device(device_id=device_id, name=name, device_type=item["device_type"],
+                                   capabilities=item["capabilities"], online=False, role=item["role"])
             created.append({"id": record.token_id, "device_id": device_id, "role": item["role"], "token": raw})
         return {"created": created, "count": len(created)}
     @app.post("/api/clients")
@@ -483,8 +510,13 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/tokens/{token_id}/note")
     async def set_token_note(token_id: int, request: Request) -> dict[str, Any]:
         require_admin(request)
-        payload = await request.json()
-        note = str(payload.get("note", ""))[:500]
+        try:
+            payload = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="request body must be valid JSON")
+        if not isinstance(payload, dict) or not isinstance(payload.get("note", ""), str):
+            raise HTTPException(status_code=422, detail="note must be a string")
+        note = payload.get("note", "")[:500]
         try:
             database.get_token(token_id)
         except KeyError:
