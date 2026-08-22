@@ -134,6 +134,7 @@ class RemoteBus:
             capabilities=device.capabilities,
             online=True,
             role=role,
+            remote=str(websocket.client),
         )
         connection_id = self.database.record_connection(message.role, device_id, str(websocket.client))
         session = Session(websocket, message.role, device_id, record.token_id, connection_id)

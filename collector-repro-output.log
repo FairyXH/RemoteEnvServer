@@ -1,0 +1,6 @@
+RemoteEnvServer simulated Collector
+Connecting to ws://127.0.0.1:8000/ws as esp32-sim-001 ...
+Authenticated. Press Ctrl+C to stop.
+uploaded bluetooth=1787323527186 wifi=1787323527186 cell=1787323527186
+uploaded bluetooth=1787323527187 wifi=1787323527187 cell=1787323527187
+uploaded bluetooth=1787323527188 wifi=1787323527188 cell=1787323527188

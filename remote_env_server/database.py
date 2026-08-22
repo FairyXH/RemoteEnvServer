@@ -39,6 +39,7 @@ class TokenRecord:
     label: str
     created_at: int
     last_used_at: int | None
+    note: str = ""
 
 
 class Database:
@@ -64,7 +65,8 @@ class Database:
                     last_seen INTEGER,
                     last_data INTEGER,
                     created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL
+                    updated_at INTEGER NOT NULL,
+                    remote TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS tokens (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -76,7 +78,8 @@ class Database:
                     enabled INTEGER NOT NULL DEFAULT 1,
                     created_at INTEGER NOT NULL,
                     last_used_at INTEGER,
-                    revoked_at INTEGER
+                    revoked_at INTEGER,
+                    note TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_tokens_device ON tokens(device_id);
                 CREATE TABLE IF NOT EXISTS connections (
@@ -142,9 +145,13 @@ class Database:
             device_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(devices)").fetchall()}
             if "role" not in device_columns:
                 self._conn.execute("ALTER TABLE devices ADD COLUMN role TEXT NOT NULL DEFAULT 'collector'")
+            if "remote" not in device_columns:
+                self._conn.execute("ALTER TABLE devices ADD COLUMN remote TEXT NOT NULL DEFAULT ''")
             columns = {row[1] for row in self._conn.execute("PRAGMA table_info(tokens)").fetchall()}
             if "token_value" not in columns:
                 self._conn.execute("ALTER TABLE tokens ADD COLUMN token_value TEXT")
+            if "note" not in columns:
+                self._conn.execute("ALTER TABLE tokens ADD COLUMN note TEXT NOT NULL DEFAULT ''")
             self._conn.execute(
                 "UPDATE devices SET role='client' WHERE device_id IN (SELECT device_id FROM tokens WHERE kind='consumer' AND device_id IS NOT NULL)"
             )
@@ -216,6 +223,10 @@ class Database:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM tokens ORDER BY id DESC").fetchall()
         return [self._token_from_row(row) for row in rows]
+
+    def set_token_note(self, token_id: int, note: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE tokens SET note=? WHERE id=?", (note[:500], token_id))
 
     def set_token_enabled(self, token_id: int, enabled: bool) -> None:
         with self._lock, self._conn:
@@ -290,22 +301,26 @@ class Database:
                 (device_id, token_id),
             )
 
-    def upsert_device(self, *, device_id: str, name: str, device_type: str, capabilities: list[str], online: bool, role: str = "collector") -> None:
+    def upsert_device(self, *, device_id: str, name: str, device_type: str, capabilities: list[str], online: bool, role: str = "collector", remote: str = "") -> None:
         import json
 
         stamp = now_ms()
         with self._lock, self._conn:
             self._conn.execute(
                 """
-                INSERT INTO devices(device_id,name,device_type,capabilities_json,role,online,last_seen,created_at,updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO devices(device_id,name,device_type,capabilities_json,role,online,last_seen,created_at,updated_at,remote)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(device_id) DO UPDATE SET
                   name=excluded.name, device_type=excluded.device_type,
                   capabilities_json=excluded.capabilities_json, role=excluded.role, online=excluded.online,
-                  last_seen=excluded.last_seen, updated_at=excluded.updated_at
+                  last_seen=excluded.last_seen, updated_at=excluded.updated_at, remote=excluded.remote
                 """,
-                (device_id, name, device_type, json.dumps(capabilities), role, int(online), stamp, stamp, stamp),
+                (device_id, name, device_type, json.dumps(capabilities), role, int(online), stamp, stamp, stamp, remote),
             )
+
+    def update_device_remote(self, device_id: str, remote: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE devices SET remote=?, updated_at=? WHERE device_id=?", (remote, now_ms(), device_id))
 
     def set_device_online(self, device_id: str, online: bool) -> None:
         with self._lock, self._conn:
@@ -385,6 +400,7 @@ class Database:
                 "device_id": row["device_id"],
                 "name": row["name"],
                 "device_type": row["device_type"],
+                "remote": row["remote"],
                 "capabilities": json.loads(row["capabilities_json"]),
                 "online": bool(row["online"]),
                 "last_seen": row["last_seen"],
@@ -535,6 +551,7 @@ class Database:
             label=str(row["label"]),
             created_at=int(row["created_at"]),
             last_used_at=row["last_used_at"],
+            note=str(row["note"] or ""),
         )
 
 
