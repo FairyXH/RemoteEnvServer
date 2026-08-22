@@ -139,7 +139,9 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "function summaryFor(id)" in html
         assert "window.dashboardSummary" in html
         assert "loadData();" in html
-        assert "chartLegend" in html
+        assert "refreshManagementDeviceLists()" in html
+        assert "mgmtLoad('collectors')" in html
+        assert "mgmtLoad('clients')" in html
         assert "hideChartTooltip" in html
         assert "monotoneChartPath" in html
         assert "chartPathSegments" in html
