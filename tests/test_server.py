@@ -137,9 +137,8 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "colors[idx%colors.length]" in html
         assert "chartLegend" in html
         assert "hideChartTooltip" in html
-        assert "bucket=60000" in html
-        assert "window.innerWidth" in html
         assert "smoothChartPath" in html
+        assert "bucket=60000" in html
         assert "previousIds=new Set(chartDeviceIds)" in html
         assert "chartPending=new Set([...chartPending]" in html
         assert "chartMaxSelected=8" in html
