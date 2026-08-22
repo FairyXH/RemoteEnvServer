@@ -74,8 +74,11 @@ def test_device_crud_and_latest_data_api(tmp_path):
 def test_dashboard_exposes_device_token_creation_form(tmp_path):
     with make_client(tmp_path) as client:
         html = client.get("/").text
-        assert "创建 Device Token" not in html
-        assert "创建客户端 Token" in html
+        assert "onclick=\"openTokenCreate('device')\">添加采集设备" in html
+        assert "onclick=\"openTokenCreate('consumer')\">添加客户端设备" in html
+        assert "onclick=\"openDeviceForm('collector')\">添加采集设备" not in html
+        assert "onclick=\"openDeviceForm('client')\">添加客户端设备" not in html
+        assert "设备记录由对应 Token 首次连接时自动创建" in html
 
         response = client.post(
             "/api/tokens",

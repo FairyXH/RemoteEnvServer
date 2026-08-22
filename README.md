@@ -14,7 +14,10 @@ uv run python main.py --host 0.0.0.0 --port 8000 --db .\data\remote_env.sqlite3
 打开 `http://127.0.0.1:8000/` 查看 Dashboard。WebSocket endpoint 为 `/ws`。
 生产部署应使用反向代理和 `wss://`，不要把明文 `ws://` 暴露到公网。
 
-## Token
+## Dashboard device management
+
+The `采集设备管理` and `客户端设备管理` add buttons create the corresponding access Token. They do not manually insert an offline device row. A collector or consumer device record is created or updated when that Token successfully authenticates over WebSocket and submits its device metadata. The existing device API remains available for editing or deleting already known device records.
+
 
 服务端区分两种 Token：
 
