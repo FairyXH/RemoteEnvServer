@@ -190,10 +190,6 @@ class RemoteBus:
             "type": "data_result", "success": True, "device_id": envelope.device_id,
             "data_type": envelope.data_type, "sequence": envelope.sequence,
         })
-        self.database.record_upload_event(
-            payload["device_id"], payload["data_type"], now_ms(),
-            len(json.dumps(payload, separators=(",", ":")).encode("utf-8")),
-        )
         asyncio.create_task(self.broadcast_environment(payload))
 
     async def send_json(self, session: Session, payload: dict[str, Any]) -> bool:

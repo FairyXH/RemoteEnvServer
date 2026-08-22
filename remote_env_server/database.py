@@ -430,6 +430,10 @@ class Database:
                 ),
             )
             self._conn.execute(
+                "INSERT INTO upload_events(device_id,data_type,occurred_at,payload_bytes) VALUES (?,?,?,?)",
+                (envelope["device_id"], envelope["data_type"], now_ms(), len(encoded.encode("utf-8"))),
+            )
+            self._conn.execute(
                 """
                 INSERT INTO data_totals(device_id,upload_count,total_bytes,last_data_at)
                 VALUES (?,1,?,?)
@@ -515,7 +519,9 @@ class Database:
             online = self._conn.execute("SELECT COUNT(*) FROM devices WHERE online=1").fetchone()[0]
             total = self._conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0]
             latest = self._conn.execute("SELECT COUNT(*) FROM latest_data").fetchone()[0]
-        return {"devices": total, "online_devices": online, "latest_data": latest}
+            uploads = self._conn.execute("SELECT COUNT(*) FROM upload_events").fetchone()[0]
+            accesses = self._conn.execute("SELECT COUNT(*) FROM access_events").fetchone()[0]
+        return {"devices": total, "online_devices": online, "latest_data": latest, "upload_events": uploads, "access_events": accesses}
 
     @staticmethod
     def _token_from_row(row: sqlite3.Row | dict[str, Any]) -> TokenRecord:

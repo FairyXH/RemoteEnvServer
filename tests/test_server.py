@@ -194,6 +194,40 @@ def test_device_data_is_cached_and_forwarded_to_subscriber(tmp_path):
             assert cached["sequence"] == 1
 
 
+
+
+def test_statistics_records_upload_and_consumer_access_events(tmp_path):
+    with make_client(tmp_path) as client:
+        device_token = create_token(client, kind="device", device_id="stats-001", label="collector")
+        consumer_token = create_token(client, kind="consumer", label="analytics")
+        authorize_consumer(client, consumer_token)
+        with client.websocket_connect("/ws") as collector, client.websocket_connect("/ws") as consumer:
+            auth_collector(collector, device_token, "stats-001")
+            collector.receive_json()
+            consumer.send_json({"type": "auth", "role": "consumer", "token": consumer_token})
+            assert consumer.receive_json()["type"] == "auth_result"
+            consumer.receive_json()
+            consumer.send_json({"type": "subscribe", "device_id": "stats-001", "data_types": ["wifi"]})
+            assert consumer.receive_json()["type"] == "subscription_result"
+            collector.send_json({
+                "type": "environment_data", "version": 1, "device_id": "stats-001",
+                "data_type": "wifi", "timestamp": 1755745200123, "sequence": 1,
+                "data": {"networks": [{"ssid": "stats"}]},
+            })
+            assert consumer.receive_json()["cached"] is False
+        import time
+        end = int(time.time() * 1000) + 1000
+        start = end - 86400000
+        statistics = client.get(f"/api/statistics?start={start}&end={end}&bucket=3600000")
+        assert statistics.status_code == 200
+        body = statistics.json()
+        assert body["uploads"]["stats-001"][0]["count"] == 1
+        assert body["accesses"]["stats-001"][0]["count"] == 1
+        listed = client.get("/api/tokens").json()["tokens"]
+        consumer_record = next(item for item in listed if item["token_value"] == consumer_token)
+        assert consumer_record["access_count"] == 1
+
+
 def test_device_token_cannot_impersonate_another_device(tmp_path):
     with make_client(tmp_path) as client:
         token = create_token(client, kind="device", device_id="esp32-001", label="collector")
