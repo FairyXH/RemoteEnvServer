@@ -72,3 +72,14 @@ def test_simulated_collector_reports_server_error_immediately():
     payload = {"data_type": "wifi", "sequence": 1}
     with pytest.raises(RuntimeError, match="sequence_rejected sequence is not newer"):
         asyncio.run(send_payload(FakeSocket(), payload))
+
+
+def test_simulated_bluetooth_contains_classic_metadata_and_raw_contract():
+    from esp32.simulated_collector import random_bluetooth
+
+    devices = [device for _ in range(40) for device in random_bluetooth()["devices"]]
+    assert devices
+    assert {device["mode"] for device in devices} <= {"ble", "classic", "dual"}
+    assert all("classOfDevice" in device and "classicRssi" in device for device in devices)
+    assert any(device["mode"] == "classic" for device in devices)
+    assert any(device["mode"] in {"ble", "dual"} and device["raw"] and device["rawLength"] > 0 for device in devices)

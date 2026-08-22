@@ -58,26 +58,35 @@ def envelope(device_id: str, data_type: str, sequence: int, data: dict) -> dict:
 
 def random_bluetooth() -> dict:
     devices = []
-    for index in range(random.randint(1, 4)):
+    count = max(2, random.randint(1, 4))
+    for index in range(count):
         # Simulate a complete ScanRecord-like AD payload, not only manufacturer data.
         raw_hex = "020106" + "0AFF4C000215" + "%024X" % random.randrange(1 << 96) + "0001C5"
         raw_bytes = bytes.fromhex(raw_hex)
         raw_base64 = base64.b64encode(raw_bytes).decode("ascii")
-        devices.append(
-            {
-                "name": f"Sim-BLE-{index + 1}",
-                "address": "02:00:00:%02X:%02X:%02X" % tuple(random.randrange(256) for _ in range(3)),
-                "rssi": random.randint(-92, -38),
-                "txPower": random.randint(-8, 4),
-                "uuid": "0000180d-0000-1000-8000-00805f9b34fb",
-                "serviceUuids": ["0000180d-0000-1000-8000-00805f9b34fb"],
-                "manufacturerData": {"76": "0215" + raw_hex[14:-6]},
-                "serviceData": {"0000180d-0000-1000-8000-00805f9b34fb": "01020304"},
-                "rawHex": raw_hex,
-                "rawLength": len(raw_bytes),
-                "raw": raw_base64,
-            }
-        )
+        mode = ("classic", "dual", "ble")[index % 3]
+        device = {
+            "name": f"Sim-BT-{index + 1}",
+            "address": "02:00:00:%02X:%02X:%02X" % tuple(random.randrange(256) for _ in range(3)),
+            "rssi": random.randint(-92, -38),
+            "mode": mode,
+            "classicRssi": random.randint(-88, -36),
+            "classOfDevice": random.choice((2360324, 7936, 524)),
+        }
+        if mode != "classic":
+            device.update(
+                {
+                    "txPower": random.randint(-8, 4),
+                    "uuid": "0000180d-0000-1000-8000-00805f9b34fb",
+                    "serviceUuids": ["0000180d-0000-1000-8000-00805f9b34fb"],
+                    "manufacturerData": {"76": "0215" + raw_hex[14:-6]},
+                    "serviceData": {"0000180d-0000-1000-8000-00805f9b34fb": "01020304"},
+                    "rawHex": raw_hex,
+                    "rawLength": len(raw_bytes),
+                    "raw": raw_base64,
+                }
+            )
+        devices.append(device)
     return {"devices": devices}
 
 
