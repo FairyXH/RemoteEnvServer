@@ -98,6 +98,7 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "openTotpSetup" in html
         assert "totpTolerance" in html
         assert "saveSettings" in html
+        assert "img-src 'self' data:" in client.get("/").headers["content-security-policy"]
 
 
 def test_device_crud_and_latest_data_api(tmp_path):
