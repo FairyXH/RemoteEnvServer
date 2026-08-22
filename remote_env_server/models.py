@@ -91,11 +91,6 @@ class AdminLoginRequest(BaseModel):
     totp_code: str | None = Field(default=None, pattern=r"^\d{6}$")
 
 
-class AdminTotpVerifyRequest(BaseModel):
-    challenge: str = Field(min_length=16, max_length=128)
-    code: str = Field(pattern=r"^\d{6}$")
-
-
 class AdminTotpEnableRequest(BaseModel):
     secret: str = Field(min_length=16, max_length=64)
     code: str = Field(pattern=r"^\d{6}$")
@@ -104,6 +99,12 @@ class AdminTotpEnableRequest(BaseModel):
 class AdminSettingsRequest(BaseModel):
     totp_enabled: bool
     totp_tolerance: int = Field(ge=0, le=2)
+
+
+class AdminPasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=12, max_length=256)
+    new_password: str = Field(min_length=12, max_length=256)
+    confirm_password: str = Field(min_length=12, max_length=256)
 
 
 class AdminSetupRequest(BaseModel):

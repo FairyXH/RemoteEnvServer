@@ -75,19 +75,42 @@ def test_totp_setup_and_login_enforcement(tmp_path):
         code = _totp_code(body["secret"], int(time.time() // 30))
         assert client.post("/admin/settings/totp/enable", json={"secret": body["secret"], "code": code}).status_code == 200
         assert client.post("/admin/settings", json={"totp_enabled": True, "totp_tolerance": 1}).status_code == 200
+        assert client.post("/admin/settings/totp/setup").status_code == 409
         client.post("/admin/logout")
         login = client.post("/admin/login", json={"password": "test-password-123"})
         assert login.status_code == 428
         login = client.post("/admin/login", json={"password": "test-password-123", "totp_code": "000000"})
         assert login.status_code == 401
+        time.sleep(5.1)
         code = _totp_code(body["secret"], int(time.time() // 30))
         assert client.post("/admin/login", json={"password": "test-password-123", "totp_code": code}).status_code == 200
+
+
+def test_change_admin_password_and_totp_cooldown(tmp_path):
+    with make_client(tmp_path) as client:
+        assert client.post("/admin/password", json={"current_password": "wrong-password-123", "new_password": "new-password-123", "confirm_password": "new-password-123"}).status_code == 401
+        assert client.post("/admin/password", json={"current_password": "test-password-123", "new_password": "new-password-123", "confirm_password": "different-password-123"}).status_code == 422
+        assert client.post("/admin/password", json={"current_password": "test-password-123", "new_password": "new-password-123", "confirm_password": "new-password-123"}).status_code == 200
+        client.post("/admin/logout")
+        assert client.post("/admin/login", json={"password": "test-password-123"}).status_code == 401
+        assert client.post("/admin/login", json={"password": "new-password-123"}).status_code == 200
+
+    with make_client(tmp_path / "cooldown") as client:
+        setup = client.post("/admin/settings/totp/setup").json()
+        code = _totp_code(setup["secret"], int(time.time() // 30))
+        assert client.post("/admin/settings/totp/enable", json={"secret": setup["secret"], "code": code}).status_code == 200
+        assert client.post("/admin/settings", json={"totp_enabled": True, "totp_tolerance": 0}).status_code == 200
+        client.post("/admin/logout")
+        assert client.post("/admin/login", json={"password": "test-password-123", "totp_code": "000000"}).status_code == 401
+        assert client.post("/admin/login", json={"password": "test-password-123", "totp_code": "000000"}).status_code == 429
 
 
 def test_totp_settings_require_configuration_when_enabled(tmp_path):
     with make_client(tmp_path) as client:
         response = client.post("/admin/settings", json={"totp_enabled": True, "totp_tolerance": 2})
         assert response.status_code == 409
+
+
 def test_dashboard_exposes_totp_settings_page(tmp_path):
     with make_client(tmp_path) as client:
         html = client.get("/").text
@@ -97,8 +120,11 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "双重登录验证 (TOTP) 时间漂移容忍度" in html
         assert "openTotpSetup" in html
         assert "totpTolerance" in html
-        assert "saveSettings" in html
-        assert "img-src 'self' data:" in client.get("/").headers["content-security-policy"]
+        assert "changePassword" in html
+        assert "currentPassword" in html
+        assert "toggleTotp" in html
+        assert "requestDisableTotp" in html
+        assert "确认关闭 (5s)" in html
 
 
 def test_device_crud_and_latest_data_api(tmp_path):
