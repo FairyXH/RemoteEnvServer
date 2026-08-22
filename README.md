@@ -24,6 +24,21 @@ RemoteEnvServer 是面向全平台、全设备的通用实时数据服务。
 - Token 支持批量删除、启用、禁用和客户端授权
 - `/api/devices/batch` 支持批量创建设备及其 Token，可由客户端生成递增 ID 和名称后提交
 
+### 管理 API 示例
+
+设备与客户端列表支持 `q`、`page`、`page_size` 参数；Token 列表额外支持 `kind`。搜索会匹配设备 ID、名称、Token 标签、备注和 Token 文本。
+
+```http
+GET /api/devices?q=lab&page=1&page_size=25
+GET /api/tokens?q=collector&kind=device&page=1&page_size=25
+POST /api/tokens/batch
+Content-Type: application/json
+
+{"ids":[1,2],"action":"disable"}
+```
+
+批量创建设备时，每项会生成对应的 `device` 或 `consumer` Token，并返回创建结果；调用方应安全保存响应中的 Token 原文。
+
 ## 启动
 
 ```powershell

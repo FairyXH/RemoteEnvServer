@@ -307,6 +307,42 @@ def test_old_sequence_is_rejected(tmp_path):
             assert ws.receive_json()["code"] == "sequence_rejected"
 
 
+def test_management_list_endpoints_support_pagination_and_search(tmp_path):
+    with make_client(tmp_path) as client:
+        for index in range(3):
+            device_id = f"collector-{index}"
+            create_token(client, kind="device", device_id=device_id, label=f"Room {index}")
+            client.post("/api/devices", json={"device_id": device_id, "name": f"Room {index}", "device_type": "sim", "capabilities": []})
+        response = client.get("/api/devices?q=collector-1&page=1&page_size=1")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["pagination"]["total"] == 1
+        assert body["devices"][0]["device_id"] == "collector-1"
+
+
+def test_batch_token_actions_change_state(tmp_path):
+    with make_client(tmp_path) as client:
+        create_token(client, kind="consumer", label="first")
+        create_token(client, kind="consumer", label="second")
+        ids = [item["id"] for item in client.get("/api/tokens").json()["tokens"]]
+        response = client.post("/api/tokens/batch", json={"ids": ids, "action": "disable"})
+        assert response.status_code == 200
+        assert all(item["enabled"] is False for item in client.get("/api/tokens").json()["tokens"])
+        assert client.post("/api/tokens/batch", json={"ids": [ids[0]], "action": "enable"}).status_code == 200
+
+
+def test_batch_devices_create_tokens_and_records(tmp_path):
+    with make_client(tmp_path) as client:
+        response = client.post("/api/devices/batch", json={"items": [
+            {"device_id": "collector-batch-1", "name": "Batch 1", "device_type": "sim", "role": "collector"},
+            {"device_id": "client-batch-1", "name": "Client 1", "device_type": "android", "role": "client"},
+        ]})
+        assert response.status_code == 200
+        assert response.json()["count"] == 2
+        device_ids = {item["device_id"] for item in client.get("/api/devices").json()["devices"]}
+        assert {"collector-batch-1", "client-batch-1"} <= device_ids
+
+
 def test_collector_heartbeat_broadcasts_online_state(tmp_path):
     with make_client(tmp_path) as client:
         device_token = create_token(client, kind="device", device_id="esp32-001", label="collector")
