@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 import time
 
 from fastapi.testclient import TestClient
@@ -148,6 +150,41 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "updateChartHover" in html
         assert "chartCrosshair" in html
         assert "最多同时选择" in html
+        assert "completeChartSeries" in html
+        assert "rangeStartBucket=Math.floor" in html
+        assert "chartDomainStart=domainStart" in html
+        assert "findNearestBucket" in html
+        assert "findNearestExistingDataPoint" not in html
+        assert "count:raw.get(bucket)??0" in html
+        assert "Math.max(0,Math.min" in html
+
+
+def test_chart_view_model_fills_each_device_and_tooltip_reads_zero_bucket(tmp_path):
+    with make_client(tmp_path) as client:
+        html = client.get("/").text
+    complete = re.search(r"function completeChartSeries\(.*?(?=function chartPathSegments)", html, re.S).group(0)
+    nearest = re.search(r"function findNearestBucket\(.*?(?=function updateChartHover)", html, re.S).group(0)
+    monotone = re.search(r"function monotoneChartPath\(.*?(?=function completeChartSeries)", html, re.S).group(0)
+    script = f"""
+{complete}
+{nearest}
+{monotone}
+const start=18*60*60000, end=start+10*60000;
+const a=completeChartSeries([
+  {{bucket:start,count:5}}, {{bucket:start+60000,count:6}},
+  {{bucket:start+5*60000,count:8}}, {{bucket:end,count:3}}
+], start, end);
+if (a.length !== 11 || a[2].count !== 0 || a[3].count !== 0 || a[4].count !== 0 || a[6].count !== 0) process.exit(1);
+const b=completeChartSeries([{{bucket:start+2*60000,count:3}},{{bucket:start+5*60000,count:6}}], start, end);
+if (b[0].count !== 0 || b[1].count !== 0 || b[2].count !== 3 || b[3].count !== 0) process.exit(2);
+const zero=completeChartSeries([], start, end);
+if (zero.length !== 11 || zero.some(x => x.count !== 0)) process.exit(3);
+if (findNearestBucket(a, start+3*60000+37000).count !== 0) process.exit(4);
+const path=monotoneChartPath([[0,10],[10,0],[20,10]]);
+if (!path || /-\\d/.test(path)) process.exit(5);
+"""
+    result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr or result.stdout
 
 
 def test_device_crud_and_latest_data_api(tmp_path):
