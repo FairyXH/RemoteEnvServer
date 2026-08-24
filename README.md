@@ -1,242 +1,276 @@
 # RemoteEnvServer
 
-RemoteEnvServer 是一个通用的物联网信息采集服务端，为 Android 测试框架、嵌入式采集设备和其他受控测试节点提供结构化数据接入、授权订阅、实时转发、缓存与统计能力。
+RemoteEnvServer 是一个面向受控设备和自动化测试节点的实时环境数据服务端。它以 FastAPI、WebSocket 和 SQLite 为基础，为采集端提供认证与上传通道，为订阅端提供授权后的实时数据流，同时保存最新快照并生成上传、访问和设备状态统计。
 
-服务端不绑定具体平台、设备品牌或业务场景。采集端通过 WebSocket 上传结构化信息，订阅客户端在获得授权后接收一个或多个采集端的数据。公开文档中的设备和数据仅作为协议示例，不代表真实部署对象。
+本文从使用者和维护者的角度说明服务的边界、架构、部署方式、反向代理配置、数据流程和验证方法。示例中的域名、设备标识、Token 和数据均为占位值，不应替换为真实凭据后直接公开。
 
-## 定位与边界
+## 1. 服务定位
 
-- **采集端 Collector**：上传位置、无线网络、蜂窝网络、Bluetooth/BLE、传感器或其他物联网信息；
-- **订阅端 Consumer**：订阅被授权的采集端，获取最新数据或实时数据流；
-- **服务端**：负责认证、设备管理、权限关系、连接管理、广播、缓存和统计；
-- **Android 测试集成**：向受控的 Android 测试环境提供可复现的结构化信息快照。
+服务由三类角色组成：
 
-RemoteEnvServer 只负责信息采集与传输，不负责解释所有业务字段，也不替代 Android 端的 API 校验、设备权限管理或测试结论判断。
+- **Collector**：持有 `device` Token，通过 WebSocket 上传环境数据；
+- **Consumer**：持有 `consumer` Token，在管理员授权后订阅一个或多个 Collector；
+- **Administrator**：通过管理页面和受保护 HTTP API 管理 Token、设备、授权和统计。
 
-## 功能
+服务端负责认证、权限判断、连接生命周期、数据广播、最新数据缓存和统计持久化；它不解释 `data` 对象中的业务字段，也不替代采集端或消费端对数据来源、格式和时效性的校验。
 
-- Collector / Consumer Token 认证；
-- 一个采集端向多个已授权订阅端广播；
-- 多采集端、多订阅端和多对多授权关系；
-- WebSocket 实时上传、订阅、心跳、ACK、序号和断线恢复；
-- 最新数据缓存与按设备、数据类型查询；
-- 上传事件、访问事件、设备在线状态和数据新鲜度统计；
-- 时间范围统计、分钟级聚合和多设备趋势展示；
-- Dashboard 管理页面，支持浅色/深色主题；
-- 设备与 Token 的分页、搜索、批量创建、启用、禁用、删除和授权管理；
-- SQLite 持久化，便于本地开发、测试和小规模部署；
-- 对输入字段、分页参数、设备标识和授权关系执行服务端校验。
+## 2. 能力概览
 
-## 系统架构
+- Collector / Consumer Token 认证与启停控制；
+- Consumer 默认拒绝访问，支持指定 Collector 或全部 Collector 授权；
+- 一个 Collector 向多个已授权 Consumer 独立广播；
+- WebSocket 认证、订阅、取消订阅、缓存回放、心跳、ACK 和断线恢复；
+- 保存每个设备和数据类型的最新 Envelope；
+- 记录上传事件与 Consumer 实际访问事件；
+- 按时间范围查询统计并进行分钟级聚合；
+- 管理页面支持设备、Token、授权、分页、搜索、批量操作和趋势查看；
+- SQLite 持久化，适合本地开发、集成测试和小规模受控部署；
+- 反向代理目录前缀兼容，包括 HTTP API、页面、Cookie 和 WebSocket。
+
+## 3. 架构与数据流
 
 ```text
-┌──────────────────────────────┐
-│ 物联网采集设备 / 测试节点      │
-│ Collector                     │
-└──────────────┬───────────────┘
-               │ WebSocket + Token
-┌──────────────▼───────────────┐
-│ RemoteEnvServer               │
-│ FastAPI / WebSocket           │
-│ 认证、权限、广播、缓存、统计   │
-└──────────────┬───────────────┘
-               │ HTTPS / WebSocket
-┌──────────────▼───────────────┐
-│ 管理员控制台 / Consumer       │
-│ 设备管理、订阅、数据与趋势      │
-└──────────────────────────────┘
+Collector
+    |  WebSocket + device Token
+    v
+RemoteEnvServer
+    |-- authentication and authorization
+    |-- device/session registry
+    |-- latest-data cache
+    |-- upload/access statistics
+    |
+    +--> Consumer WebSocket sessions
+    +--> Administrator HTTPS console/API
 ```
 
-代码按职责分为：
+主要代码职责：
 
-- `remote_env_server/app.py`：HTTP API、管理页面、会话和管理操作；
-- `remote_env_server/bus.py`：WebSocket 认证、上传、订阅、ACK、心跳和广播；
-- `remote_env_server/database.py`：SQLite 初始化、设备、Token、缓存和统计持久化；
-- `remote_env_server/models.py`：请求模型、协议字段和输入校验；
-- `main.py`：命令行启动入口。
+```text
+main.py                         CLI 启动入口
+remote_env_server/app.py        HTTP API、页面、管理员会话
+remote_env_server/bus.py        WebSocket、认证、订阅、广播、ACK
+remote_env_server/database.py   SQLite、设备、Token、缓存、统计
+remote_env_server/models.py     请求模型和字段校验
+esp32/                          模拟 Collector 与设备示例
+tests/                          功能、安全、资源和负载测试
+docs/api.md                     HTTP API 与 WebSocket 协议参考
+```
 
-## 数据模型
+## 4. 数据格式
 
-上传数据使用可扩展的 JSON Envelope：
+上传消息使用可扩展的 JSON Envelope：
 
 ```json
 {
   "type": "environment_data",
   "version": 1,
   "device_id": "collector-example",
-  "data_type": "sensor",
+  "data_type": "wifi",
   "timestamp": 1760000000000,
   "sequence": 1,
-  "data": {}
+  "data": {
+    "networks": [
+      {"ssid": "test-network", "bssid": "02:00:00:00:00:01"}
+    ]
+  }
 }
 ```
 
-字段说明：
+`timestamp` 使用 Unix epoch 毫秒；`sequence` 用于识别重复或乱序消息；`data_type` 必须匹配小写字母开头、最长 64 个字符的协议规则。二进制内容必须在 JSON 中编码为 Base64 或 HEX。服务端保存和转发 `data` 的扩展字段，不应依赖固定字段白名单。
 
-- `type`：消息类别；
-- `version`：协议版本；
-- `device_id`：采集端标识；
-- `data_type`：数据类型，例如 `sensor`、`wifi`、`bluetooth` 或 `cell`；
-- `timestamp`：采集时间，单位由协议约定；
-- `sequence`：采集端递增序号，用于检测丢帧和重复帧；
-- `data`：具体数据对象，服务端保存并转发其结构化内容。
+## 5. 安装与启动
 
-二进制字段应在进入 JSON 前按协议编码为 Base64 或 HEX。设备标识、位置、网络标识和采集数据可能包含敏感信息，测试环境应使用脱敏样例并设置合理的数据保留策略。
+要求：
 
-## Token 与权限模型
+- Python 3.12 或更高版本；
+- `uv`；
+- 可写的 SQLite 数据目录；
+- 生产部署时使用反向代理、HTTPS/WSS 和进程管理器。
 
-- `device` Token 绑定采集端标识，只能用于上传；
-- `consumer` Token 用于订阅，默认不授权任何采集端；
-- 管理员显式授权后，Consumer 才能接收指定采集端数据；
-- 禁用或删除 Token 会关闭其现有 WebSocket 会话；
-- Token 原文只在创建操作的响应中返回，普通日志不记录原文；
-- 管理 API 需要管理员会话；
-- 管理员支持密码修改和可选的 TOTP 二次验证；
-- TOTP 启用必须完成扫码配置和一次有效验证码确认，错误验证码会触发短暂冷却。
+安装依赖并运行：
 
-生产部署应使用 HTTPS/WSS、强管理员密码、独立数据库权限、最小网络暴露面和定期备份。不要把 Token、密码、TOTP 密钥或真实采集数据提交到公开仓库。
-
-## 启动
-
-需要 Python 3.12+ 和 `uv`：
-
-```powershell
+```bash
 uv sync --extra test
-uv run python main.py --host 127.0.0.1 --port 8000 --db .\data\remote_env.sqlite3
+uv run python main.py \
+  --host 127.0.0.1 \
+  --port 8000 \
+  --db ./data/remote_env.sqlite3
 ```
 
-管理页面：
+启动参数：
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--host` | `0.0.0.0` | 监听地址 |
+| `--port` | `8000` | 监听端口 |
+| `--db` | `./data/remote_env.sqlite3` | SQLite 文件 |
+| `--prefix` | 空 | 后端保留外部反代目录时的前缀，例如 `/envser` |
+
+开发环境地址：
 
 ```text
-http://127.0.0.1:8000/
+Dashboard: http://127.0.0.1:8000/
+WebSocket: ws://127.0.0.1:8000/ws
 ```
 
-WebSocket 接入地址：
+首次打开页面时设置管理员密码。密码至少 12 个字符。生产环境应使用独立密码、HTTPS、受限网络暴露和定期备份。
+
+## 6. 反向代理部署
+
+反向代理必须同时满足三件事：
+
+1. 页面、HTTP API 和 WebSocket 使用同一个公开目录；
+2. 页面请求不能把 `/api` 或 `/admin` 解析到域名根部；
+3. WebSocket Upgrade、Host 和转发协议头必须保留。
+
+### 6.1 推荐模式：代理剥离目录前缀
+
+这是最简单的部署方式。公开地址为 `/envser/`，代理将请求转换为后端根路径：
 
 ```text
-ws://<host>:8000/ws
+外部 /envser/admin/login  ->  后端 /admin/login
+外部 /envser/ws           ->  后端 /ws
 ```
 
-### 反向代理与目录前缀
+Nginx 配置：
 
-服务端支持部署在反向代理目录下，例如 `https://example.test/remote-env/`。代理应将
-`/remote-env/` 转发到本服务的 `/`，并保留以下请求头：
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 80;
+    server_name example.test;
+
+    location = /envser {
+        return 301 /envser/;
+    }
+
+    location ^~ /envser/ {
+        proxy_pass http://127.0.0.1:8000/;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_set_header X-Forwarded-Prefix /envser;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+}
+```
+
+此模式下启动服务时不需要 `--prefix`：
+
+```bash
+uv run python main.py --host 127.0.0.1 --port 8000 --db ./data/remote_env.sqlite3
+```
+
+### 6.2 兼容模式：代理保留目录前缀
+
+如果代理把 `/envser/admin/login` 原样发送给后端，必须告诉服务端在路由匹配前剥离目录：
+
+```bash
+uv run python main.py \
+  --host 127.0.0.1 \
+  --port 8000 \
+  --prefix /envser \
+  --db ./data/remote_env.sqlite3
+```
+
+也可以设置环境变量：
+
+```bash
+export REMOTE_ENV_PREFIX=/envser
+```
+
+该模式同时支持 `/envser/api/...`、`/envser/admin/...` 和 `/envser/ws`。不要在同一链路中一部分请求剥离前缀、另一部分请求保留前缀，除非明确使用兼容模式并验证所有路径。
+
+### 6.3 页面与 Cookie 规则
+
+管理页面使用文档相对路径，例如 `./admin/login`、`./api/dashboard`，因此必须从带结尾斜杠的目录打开：
 
 ```text
-X-Forwarded-Prefix: /remote-env
-X-Forwarded-Proto: https
+正确: https://example.test/envser/
+避免: https://example.test/envser
 ```
 
-如果反代将 `/envser` 前缀原样转发给后端，而不是先剥离前缀，启动服务时必须配置：
+服务端会把无斜杠目录重定向到带斜杠目录。管理员 Cookie 使用 HttpOnly、SameSite=Strict 和根路径 `Path=/`；生产环境应通过 HTTPS 使用管理页面，并设置 `REMOTE_ENV_COOKIE_SECURE=1`。
 
-```powershell
-$env:REMOTE_ENV_PREFIX = "/envser"
-uv run python main.py --host 127.0.0.1 --port 8000 --db .\data\remote_env.sqlite3
+### 6.4 反代验证
+
+先验证后端：
+
+```bash
+curl -i http://127.0.0.1:8000/healthz
+curl -i http://127.0.0.1:8000/admin/status
 ```
 
-也可以使用命令行参数 `--prefix /envser`。该配置同时支持 HTTP API 和 WebSocket。
+再验证公开路径：
 
-HTTP 管理地址使用 `https://example.test/remote-env/`；WebSocket 地址使用
-`wss://example.test/remote-env/ws`。模拟采集器也接受管理地址形式的
-`http://example.test/remote-env/` 或 `https://example.test/remote-env/`，会自动转换为
-对应的 WebSocket 地址。不要把 `/api` 或 `/ws` 拼到域名根部。
-
-部署到非本机网络时，应在 TLS 反向代理后使用 `wss://`，并通过防火墙或网络策略限制管理接口和 WebSocket 接入范围。
-
-## 管理 API
-
-设备、客户端和 Token 列表支持服务端分页与大小写不敏感搜索：
-
-```http
-GET /api/devices?q=example&page=1&page_size=25
-GET /api/collectors?q=example&page=1&page_size=15
-GET /api/clients?q=example&page=1&page_size=15
-GET /api/tokens?q=example&kind=device&page=1&page_size=15
+```bash
+curl -i https://example.test/envser/healthz
+curl -i https://example.test/envser/admin/status
 ```
 
-常用管理操作包括：
+如果公开请求出现网关或隧道服务的 `501`，说明请求尚未到达 Nginx/FastAPI；如果返回 FastAPI 的 `{"detail":"Not Found"}`，检查代理是否剥离了前缀以及服务是否使用了匹配的 `--prefix`。
 
-- `POST /api/devices`、`POST /api/clients`：创建设备记录；
-- `POST /api/devices/batch`：批量创建设备及对应 Token；
-- `POST /api/tokens`：创建采集端或订阅端 Token；
-- `POST /api/tokens/{id}/enabled`：启用或禁用 Token；
-- `POST /api/tokens/{id}/access`：配置 Consumer 可访问的采集端；
-- `POST /api/tokens/batch`：批量执行 Token 管理操作；
-- `GET /api/latest-data`：读取最新数据摘要；
-- `GET /api/statistics`：读取时间范围统计和趋势数据。
+## 7. 使用流程
 
-具体字段以当前版本的 OpenAPI 响应和测试契约为准。批量创建接口限制单次数量并拒绝重复设备标识。
+### Collector
 
-## 采集端与订阅端流程
+1. 管理员创建 `device` Token；
+2. Collector 以 `/ws` 或 `/envser/ws` 建立 WebSocket；
+3. 第一条消息发送 `role=collector` 的 `auth`；
+4. 认证成功后上传 `environment_data`；
+5. 根据 ACK、序号、心跳和重连结果判断链路状态。
 
-### 采集端
-
-1. 管理员创建采集设备和 `device` Token；
-2. 采集端使用 Token 建立 WebSocket；
-3. 按 Envelope 上传带有时间戳和递增序号的数据帧；
-4. 处理服务端 ACK、心跳、错误和重连；
-5. 通过最新数据时间和序号确认数据链路持续更新。
-
-### 订阅端
+### Consumer
 
 1. 管理员创建 `consumer` Token；
-2. 为该 Token 授权一个或多个采集端；
-3. 订阅端建立 WebSocket 并订阅授权数据；
-4. 使用数据类型、时间戳和序号判断数据是否新鲜；
-5. 服务端返回权限错误或连接关闭时停止使用旧快照，并记录原因。
+2. 在授权接口中选择 Collector；
+3. Consumer 以 `role=consumer` 认证；
+4. 从 `device_list` 确认可见设备；
+5. 发送 `subscribe`，接收实时数据或缓存回放。
 
-## 测试流程
+新 Consumer 默认没有权限。禁用或删除 Token、删除设备会关闭相关会话并阻止后续访问。
 
-服务端测试覆盖协议、认证、输入校验、资源限制、数据库状态、WebSocket 生命周期和负载行为：
+## 8. 测试与验证
 
-```powershell
-uv sync --extra test
+运行本地完整测试：
+
+```bash
 uv run pytest -q
 ```
 
-推荐验证顺序：
+测试覆盖管理员会话、输入边界、分页搜索、Token 生命周期、授权隔离、设备删除、WebSocket 资源限制、缓存回放、统计、反向代理前缀和设备模拟器。
 
-1. 启动临时实例并使用独立测试数据库；
-2. 验证管理员初始化、登录和 Token 生命周期；
-3. 创建采集端与订阅端，确认默认拒绝和显式授权；
-4. 上传多种数据类型，检查 ACK、序号、缓存和广播；
-5. 断开并重连采集端、订阅端，确认在线状态与旧数据处理；
-6. 验证分页、搜索、批量操作和统计聚合；
-7. 执行安全与负载测试，确认输入边界、连接数和消息大小受控；
-8. 检查日志不包含 Token、密码、TOTP 密钥和不必要的原始采集数据。
+推荐端到端顺序：
 
-测试文件位于 `tests/`，包括服务行为、设备模拟、认证、API 输入、资源限制和负载测试。公开 README 直接展开上述架构与流程，不依赖内部分析文档才能理解基本使用。
+1. 使用独立 SQLite 文件启动临时实例；
+2. 检查健康、初始化、登录和注销；
+3. 创建 Collector / Consumer 并验证默认拒绝；
+4. 授权后建立两个 WebSocket，上传并确认实时转发；
+5. 查询最新数据与统计，检查扩展字段保留；
+6. 验证无效 Token、无效设备、非法批量和越权订阅；
+7. 通过管理 API 删除测试数据并确认没有残留。
 
-## 兼容性与部署说明
+## 9. 目录与维护建议
 
-- Python 3.12+；
-- FastAPI、Uvicorn、WebSocket 和 SQLite；
-- Collector 与 Consumer 只需实现公开 Envelope、认证、心跳、ACK、序号和订阅流程，不限定编程语言或硬件平台；
-- 数据类型采用开放字段结构，新增数据类型不应破坏既有 Envelope；
-- 长时间部署应监控数据库大小、连接数、消息速率、最新数据延迟、错误率和磁盘空间；
-- 生产环境建议使用外部 TLS 终止、进程管理器、备份和访问控制；
-- 服务端不保证采集数据本身的真实性，使用者应在采集端和 Android 测试端分别完成来源与格式校验。
+生产部署应监控 SQLite 大小、磁盘空间、连接数、消息速率、错误数、最后数据时间和 WebSocket 延迟。事件表是追加数据，应根据部署规模制定保留、归档或清理策略。不要把密码、Token、TOTP 密钥、真实网络标识或原始采集数据写入公开仓库和普通日志。
 
-## 目录
+## 10. 公开发布边界
 
-```text
-RemoteEnvServer/
-├── main.py
-├── remote_env_server/
-│   ├── app.py
-│   ├── bus.py
-│   ├── database.py
-│   └── models.py
-├── esp32/                 # 设备模拟与示例，不包含真实凭据
-├── tests/                 # 功能、安全和负载测试
-├── pyproject.toml
-└── README.md
-```
+本项目面向受控设备的数据采集、传输、调试、自动化测试和兼容性验证。使用者必须确保设备、数据、凭据和订阅关系处于合法授权范围。公开文档不包含真实部署地址、真实凭据或内部环境标识。
 
-## 公开发布说明
+## 11. 许可证
 
-本项目定位为物联网信息采集服务端，仅用于受控设备的数据采集、传输、调试、自动化测试和兼容性验证。公开材料不包含具体第三方应用、第三方服务名称、真实部署地址、真实设备标识、认证凭据或内部安全分析细节。使用者应确保采集设备、数据和订阅关系均处于合法授权范围内。
-
-## 许可证
-
-见仓库根目录 `LICENSE`。
+许可证信息见仓库根目录 `LICENSE`。
