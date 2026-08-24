@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import io
+import json
 import logging
 import os
 import secrets
@@ -38,12 +39,26 @@ def _proxy_prefix(request: Request) -> str:
 def _render_document(document: str, request: Request) -> str:
     """Rewrite embedded absolute route literals for a mounted reverse-proxy path."""
     prefix = _proxy_prefix(request)
-    if not prefix:
-        return document
-    for route in ("/api", "/admin", "/healthz", "/ws"):
-        document = document.replace(f"'{route}", f"'{prefix}{route}")
-        document = document.replace(f'"{route}', f'"{prefix}{route}')
-        document = document.replace(f"`{route}", f"`{prefix}{route}")
+    if prefix:
+        for route in ("/api", "/admin", "/healthz", "/ws"):
+            document = document.replace(f"'{route}", f"'{prefix}{route}")
+            document = document.replace(f'"{route}', f'"{prefix}{route}')
+            document = document.replace(f"`{route}", f"`{prefix}{route}")
+    runtime = (
+        "<script>"
+        f"const __serverProxyPrefix={json.dumps(prefix)};"
+        "const __pageProxyPrefix=__serverProxyPrefix||"
+        "(location.pathname==='/'?'':location.pathname.replace(/\\/+$/, ''));"
+        "const __proxyRoute=path=>__pageProxyPrefix+path;"
+        "const __nativeFetch=window.fetch.bind(window);"
+        "window.fetch=(input,init)=>{"
+        "if(typeof input==='string'&&input.startsWith('/')&&"
+        "(!__pageProxyPrefix||!input.startsWith(__pageProxyPrefix+'/')))"
+        "input=__proxyRoute(input);"
+        "return __nativeFetch(input,init)};"
+        "</script>"
+    )
+    document = document.replace("<script>", runtime + "<script>", 1)
     return document
 
 
