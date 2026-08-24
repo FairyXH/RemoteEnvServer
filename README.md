@@ -117,6 +117,21 @@ WebSocket 接入地址：
 ws://<host>:8000/ws
 ```
 
+### 反向代理与目录前缀
+
+服务端支持部署在反向代理目录下，例如 `https://example.test/remote-env/`。代理应将
+`/remote-env/` 转发到本服务的 `/`，并保留以下请求头：
+
+```text
+X-Forwarded-Prefix: /remote-env
+X-Forwarded-Proto: https
+```
+
+HTTP 管理地址使用 `https://example.test/remote-env/`；WebSocket 地址使用
+`wss://example.test/remote-env/ws`。模拟采集器也接受管理地址形式的
+`http://example.test/remote-env/` 或 `https://example.test/remote-env/`，会自动转换为
+对应的 WebSocket 地址。不要把 `/api` 或 `/ws` 拼到域名根部。
+
 部署到非本机网络时，应在 TLS 反向代理后使用 `wss://`，并通过防火墙或网络策略限制管理接口和 WebSocket 接入范围。
 
 ## 管理 API

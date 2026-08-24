@@ -29,6 +29,11 @@ https://<host>/
 wss://<host>/ws
 ```
 
+反向代理部署在目录前缀下时，所有地址都必须保留该前缀。例如代理公开
+`https://<host>/remote-env/`，则管理 API 为 `https://<host>/remote-env/api/...`，
+WebSocket 为 `wss://<host>/remote-env/ws`。代理转发到应用根路径时，应向后端传递
+`X-Forwarded-Prefix: /remote-env`；嵌入式管理页会据此生成带前缀的 API/Admin URL。
+
 ### 1.2 编码与时间
 
 - HTTP 请求和响应使用 UTF-8 JSON；

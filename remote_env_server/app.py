@@ -28,6 +28,25 @@ ADMIN_TOTP_TOLERANCE_KEY = "admin_totp_tolerance"
 LOGGER = logging.getLogger("remote_env.api")
 
 
+def _proxy_prefix(request: Request) -> str:
+    """Return the externally visible path prefix supplied by the proxy."""
+    forwarded = request.headers.get("x-forwarded-prefix", "")
+    prefix = forwarded.split(",", 1)[0].strip() or request.scope.get("root_path", "")
+    return "/" + prefix.strip("/") if prefix.strip("/") else ""
+
+
+def _render_document(document: str, request: Request) -> str:
+    """Rewrite embedded absolute route literals for a mounted reverse-proxy path."""
+    prefix = _proxy_prefix(request)
+    if not prefix:
+        return document
+    for route in ("/api", "/admin", "/healthz", "/ws"):
+        document = document.replace(f"'{route}", f"'{prefix}{route}")
+        document = document.replace(f'"{route}', f'"{prefix}{route}')
+        document = document.replace(f"`{route}", f"`{prefix}{route}")
+    return document
+
+
 def _totp_code(secret: str, counter: int) -> str:
     key = base64.b32decode(secret + "=" * (-len(secret) % 8), casefold=True)
     digest = hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha1).digest()
@@ -195,10 +214,10 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request) -> HTMLResponse:
         if not database.has_admin_password():
-            return HTMLResponse(ADMIN_SETUP_HTML)
+            return HTMLResponse(_render_document(ADMIN_SETUP_HTML, request))
         if not is_admin(request):
-            return HTMLResponse(ADMIN_LOGIN_HTML)
-        return HTMLResponse(DASHBOARD_HTML)
+            return HTMLResponse(_render_document(ADMIN_LOGIN_HTML, request))
+        return HTMLResponse(_render_document(DASHBOARD_HTML, request))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
@@ -250,7 +269,7 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
         with session_lock:
             admin_sessions[session] = time.time() + 8 * 60 * 60
         response = JSONResponse({"ok": True})
-        response.set_cookie("remote_admin_session", session, max_age=8 * 60 * 60, httponly=True, samesite="strict", secure=os.environ.get("REMOTE_ENV_COOKIE_SECURE", "0") == "1", path="/")
+        response.set_cookie("remote_admin_session", session, max_age=8 * 60 * 60, httponly=True, samesite="strict", secure=os.environ.get("REMOTE_ENV_COOKIE_SECURE", "0") == "1", path=_proxy_prefix(raw_request) or "/")
         return response
 
     @app.get("/admin/settings")
@@ -307,7 +326,7 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
         with session_lock:
             admin_sessions.pop(session, None)
         response = JSONResponse({"ok": True})
-        response.delete_cookie("remote_admin_session", path="/")
+        response.delete_cookie("remote_admin_session", path=_proxy_prefix(request) or "/")
         return response
 
     @app.get("/admin/me")

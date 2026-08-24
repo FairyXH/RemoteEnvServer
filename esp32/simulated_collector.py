@@ -24,10 +24,12 @@ def normalize_ws_url(value: str) -> str:
     if value.startswith(("ws://", "wss://")):
         return value
     if value.startswith("https://"):
-        return "wss://" + value.removeprefix("https://") + "/ws"
-    if value.startswith("http://"):
-        return "ws://" + value.removeprefix("http://") + "/ws"
-    return "ws://" + value + "/ws"
+        value = "wss://" + value.removeprefix("https://")
+    elif value.startswith("http://"):
+        value = "ws://" + value.removeprefix("http://")
+    else:
+        value = "ws://" + value
+    return value if value.endswith("/ws") else value + "/ws"
 
 
 def auth_message(device_id: str, token: str) -> dict:
