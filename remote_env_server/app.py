@@ -17,6 +17,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .bus import RemoteBus
 from .database import Database, now_ms
@@ -27,6 +28,27 @@ ADMIN_TOTP_SECRET_KEY = "admin_totp_secret"
 ADMIN_TOTP_ENABLED_KEY = "admin_totp_enabled"
 ADMIN_TOTP_TOLERANCE_KEY = "admin_totp_tolerance"
 LOGGER = logging.getLogger("remote_env.api")
+
+
+class PrefixPathMiddleware:
+    """Accept requests where the reverse proxy keeps the public path prefix."""
+
+    def __init__(self, app: ASGIApp, prefix: str = "") -> None:
+        self.app = app
+        normalized = "/" + prefix.strip("/") if prefix.strip("/") else ""
+        self.prefix = normalized
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self.prefix and scope["type"] in {"http", "websocket"}:
+            path = scope.get("path", "")
+            if path == self.prefix or path.startswith(self.prefix + "/"):
+                scope = dict(scope)
+                scope["path"] = path[len(self.prefix):] or "/"
+                raw_path = scope.get("raw_path")
+                if raw_path:
+                    scope["raw_path"] = raw_path[len(self.prefix.encode("utf-8")):] or b"/"
+                scope["root_path"] = self.prefix
+        await self.app(scope, receive, send)
 
 
 def _proxy_prefix(request: Request) -> str:
@@ -184,7 +206,7 @@ function initChartResizeObserver(){let node=$('statsChart')?.parentElement;if(!n
 installMgmtControls();loadSettings();initChartResizeObserver();
 </script></body></html>"""
 
-def create_app(*, database_path: str | Path | None = None) -> FastAPI:
+def create_app(*, database_path: str | Path | None = None, proxy_prefix: str | None = None) -> FastAPI:
     data_path = Path(database_path or os.environ.get("REMOTE_ENV_DB", "./data/remote_env.sqlite3"))
     database = Database(data_path)
     bus = RemoteBus(database)
@@ -215,6 +237,8 @@ def create_app(*, database_path: str | Path | None = None) -> FastAPI:
         database.close()
 
     app = FastAPI(title="Remote Environment Server", version="0.1.0", lifespan=lifespan)
+    configured_prefix = proxy_prefix if proxy_prefix is not None else os.environ.get("REMOTE_ENV_PREFIX", "")
+    app.add_middleware(PrefixPathMiddleware, prefix=configured_prefix)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):

@@ -127,6 +127,15 @@ X-Forwarded-Prefix: /remote-env
 X-Forwarded-Proto: https
 ```
 
+如果反代将 `/envser` 前缀原样转发给后端，而不是先剥离前缀，启动服务时必须配置：
+
+```powershell
+$env:REMOTE_ENV_PREFIX = "/envser"
+uv run python main.py --host 127.0.0.1 --port 8000 --db .\data\remote_env.sqlite3
+```
+
+也可以使用命令行参数 `--prefix /envser`。该配置同时支持 HTTP API 和 WebSocket。
+
 HTTP 管理地址使用 `https://example.test/remote-env/`；WebSocket 地址使用
 `wss://example.test/remote-env/ws`。模拟采集器也接受管理地址形式的
 `http://example.test/remote-env/` 或 `https://example.test/remote-env/`，会自动转换为

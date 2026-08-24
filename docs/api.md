@@ -33,6 +33,8 @@ wss://<host>/ws
 `https://<host>/remote-env/`，则管理 API 为 `https://<host>/remote-env/api/...`，
 WebSocket 为 `wss://<host>/remote-env/ws`。代理转发到应用根路径时，应向后端传递
 `X-Forwarded-Prefix: /remote-env`；嵌入式管理页会据此生成带前缀的 API/Admin URL。
+如果代理不剥离该前缀而是将 `/remote-env/...` 原样转发给后端，则启动服务时配置
+`REMOTE_ENV_PREFIX=/remote-env` 或命令行参数 `--prefix /remote-env`，由应用在路由匹配前剥离它。
 
 ### 1.2 编码与时间
 
