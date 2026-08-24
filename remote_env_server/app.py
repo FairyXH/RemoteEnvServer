@@ -110,7 +110,7 @@ def _totp_qr_data_uri(uri: str) -> str:
 
 
 ADMIN_SETUP_HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>设置管理员密码</title><style>body{font-family:system-ui;background:#0b0d11;color:#eef1f7;display:grid;place-items:center;height:100vh}.card{background:#1c2330;padding:28px;border-radius:18px;width:min(90vw,420px)}input,button{display:block;width:100%;box-sizing:border-box;margin:10px 0;padding:12px;border-radius:8px;border:1px solid #46536a;background:#10151f;color:#fff}button{background:#3478e5;cursor:pointer}</style><div class="card"><h1>首次设置管理员密码</h1><p>密码至少 12 个字符。</p><input id="p" type="password" placeholder="管理员密码"><input id="q" type="password" placeholder="确认密码"><button onclick="setup()">设置并进入</button><pre id="e"></pre></div><script>async function setup(){let r=await fetch('/admin/setup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:p.value,password_confirm:q.value})});if(r.ok)location.reload();else e.textContent=(await r.json()).detail}</script>"""
-ADMIN_LOGIN_HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>管理员登录</title><style>body{font-family:system-ui;background:#0b0d11;color:#eef1f7;display:grid;place-items:center;height:100vh}.card{background:#1c2330;padding:28px;border-radius:18px;width:min(90vw,420px)}input,button{display:block;width:100%;box-sizing:border-box;margin:10px 0;padding:12px;border-radius:8px;border:1px solid #46536a;background:#10151f;color:#fff}button{background:#3478e5;cursor:pointer}</style><div class="card"><h1>管理员登录</h1><input id="p" type="password" placeholder="管理员密码"><input id="code" inputmode="numeric" maxlength="6" placeholder="TOTP 验证码" style="display:none"><button onclick="login()">登录</button><pre id="e"></pre></div><script>function errorText(detail){if(typeof detail==='string')return detail;if(Array.isArray(detail))return detail.map(x=>x.msg||x.message||String(x)).join('; ');try{return JSON.stringify(detail)}catch(_){return '请求失败'}}async function login(){let r=await fetch('/admin/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:p.value,totp_code:code.value||null})});let d=await r.json();if(r.ok)location.reload();else if(r.status===428){code.style.display='block';code.focus();e.textContent='请输入 Authenticator 的 6 位验证码后再次点击登录'}else e.textContent=errorText(d.detail)||'登录失败'}</script>"""
+ADMIN_LOGIN_HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>管理员登录</title><style>body{font-family:system-ui;background:#0b0d11;color:#eef1f7;display:grid;place-items:center;height:100vh}.card{background:#1c2330;padding:28px;border-radius:18px;width:min(90vw,420px)}input,button{display:block;width:100%;box-sizing:border-box;margin:10px 0;padding:12px;border-radius:8px;border:1px solid #46536a;background:#10151f;color:#fff}button{background:#3478e5;cursor:pointer}</style><div class="card"><h1>管理员登录</h1><input id="p" type="password" placeholder="管理员密码"><input id="code" inputmode="numeric" maxlength="6" placeholder="TOTP 验证码" style="display:none"><button onclick="login()">登录</button><pre id="e"></pre></div><script>function errorText(detail){if(typeof detail==='string')return detail;if(Array.isArray(detail))return detail.map(x=>x.msg||x.message||String(x)).join('; ');try{return JSON.stringify(detail)}catch(_){return '请求失败'}}async function login(){let r=await fetch('./admin/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:p.value,totp_code:code.value||null})});let d=await r.json();if(r.ok)location.href='./';else if(r.status===428){code.style.display='block';code.focus();e.textContent='请输入 Authenticator 的 6 位验证码后再次点击登录'}else e.textContent=errorText(d.detail)||'登录失败'}</script>"""
 DASHBOARD_HTML = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Remote Environment Console</title>
 <style>
@@ -306,7 +306,7 @@ def create_app(*, database_path: str | Path | None = None, proxy_prefix: str | N
         with session_lock:
             admin_sessions[session] = time.time() + 8 * 60 * 60
         response = JSONResponse({"ok": True})
-        response.set_cookie("remote_admin_session", session, max_age=8 * 60 * 60, httponly=True, samesite="strict", secure=os.environ.get("REMOTE_ENV_COOKIE_SECURE", "0") == "1", path=_proxy_prefix(raw_request) or "/")
+        response.set_cookie("remote_admin_session", session, max_age=8 * 60 * 60, httponly=True, samesite="strict", secure=os.environ.get("REMOTE_ENV_COOKIE_SECURE", "0") == "1", path="/")
         return response
 
     @app.get("/admin/settings")
@@ -363,7 +363,7 @@ def create_app(*, database_path: str | Path | None = None, proxy_prefix: str | N
         with session_lock:
             admin_sessions.pop(session, None)
         response = JSONResponse({"ok": True})
-        response.delete_cookie("remote_admin_session", path=_proxy_prefix(request) or "/")
+        response.delete_cookie("remote_admin_session", path="/")
         return response
 
     @app.get("/admin/me")

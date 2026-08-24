@@ -16,6 +16,7 @@ def test_public_prefix_is_stripped_before_http_route_matching(tmp_path):
     assert setup.status_code == 200
     login = client.post("/envser/admin/login", json={"password": "secure-password-123"})
     assert login.status_code == 200
+    assert "Path=/;" in login.headers["set-cookie"]
     assert client.get("/envser/").status_code == 200
 
 
