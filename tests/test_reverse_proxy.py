@@ -25,7 +25,7 @@ def test_dashboard_rewrites_absolute_routes_for_forwarded_prefix(tmp_path):
     assert login_cookie
     client.cookies.set("remote_admin_session", login_cookie, path="/")
     html = client.get("/", headers=headers).text
-    assert "fetch('/remote-env/api/" in html
+    assert "fetch('./api/" in html
     assert "fetch('/api/" not in html
-    assert "fetch('/remote-env/admin/" in html
+    assert "fetch('./admin/" in html
     assert "fetch('/admin/" not in html

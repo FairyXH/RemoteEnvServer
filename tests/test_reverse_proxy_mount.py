@@ -5,6 +5,9 @@ from remote_env_server.app import create_app
 
 def test_public_prefix_is_stripped_before_http_route_matching(tmp_path):
     client = TestClient(create_app(database_path=tmp_path / "mounted.sqlite3", proxy_prefix="/envser"))
+    root = client.get("/envser", follow_redirects=False)
+    assert root.status_code == 307
+    assert root.headers["location"] == "/envser/"
     assert client.get("/envser/healthz").status_code == 200
     setup = client.post(
         "/envser/admin/setup",

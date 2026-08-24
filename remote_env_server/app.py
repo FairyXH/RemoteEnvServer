@@ -41,6 +41,11 @@ class PrefixPathMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if self.prefix and scope["type"] in {"http", "websocket"}:
             path = scope.get("path", "")
+            if scope["type"] == "http" and path == self.prefix:
+                headers = [(b"location", (self.prefix + "/").encode("utf-8"))]
+                await send({"type": "http.response.start", "status": 307, "headers": headers})
+                await send({"type": "http.response.body", "body": b""})
+                return
             if path == self.prefix or path.startswith(self.prefix + "/"):
                 scope = dict(scope)
                 scope["path"] = path[len(self.prefix):] or "/"
@@ -59,24 +64,17 @@ def _proxy_prefix(request: Request) -> str:
 
 
 def _render_document(document: str, request: Request) -> str:
-    """Rewrite embedded absolute route literals for a mounted reverse-proxy path."""
-    prefix = _proxy_prefix(request)
-    if prefix:
-        for route in ("/api", "/admin", "/healthz", "/ws"):
-            document = document.replace(f"'{route}", f"'{prefix}{route}")
-            document = document.replace(f'"{route}', f'"{prefix}{route}')
-            document = document.replace(f"`{route}", f"`{prefix}{route}")
+    """Use document-relative routes so the reverse-proxy directory is preserved."""
+    for route in ("/api", "/admin", "/healthz", "/ws"):
+        document = document.replace(f"'{route}", f"'./{route[1:]}")
+        document = document.replace(chr(34) + route, chr(34) + "./" + route[1:])
+        document = document.replace(f"`{route}", f"`./{route[1:]}")
     runtime = (
         "<script>"
-        f"const __serverProxyPrefix={json.dumps(prefix)};"
-        "const __pageProxyPrefix=__serverProxyPrefix||"
-        "(location.pathname==='/'?'':location.pathname.replace(/\\/+$/, ''));"
-        "const __proxyRoute=path=>__pageProxyPrefix+path;"
+        "const __serverProxyPrefix=" + json.dumps(_proxy_prefix(request)) + ";"
         "const __nativeFetch=window.fetch.bind(window);"
         "window.fetch=(input,init)=>{"
-        "if(typeof input==='string'&&input.startsWith('/')&&"
-        "(!__pageProxyPrefix||!input.startsWith(__pageProxyPrefix+'/')))"
-        "input=__proxyRoute(input);"
+        "if(typeof input==='string'&&input.startsWith('/'))input='.'+input;"
         "return __nativeFetch(input,init)};"
         "</script>"
     )

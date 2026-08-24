@@ -7,9 +7,9 @@ def test_document_contains_client_fallback_for_proxy_without_forwarded_prefix(tm
     client = TestClient(create_app(database_path=tmp_path / "proxy-fallback.sqlite3"))
     response = client.get("/")
     assert response.status_code == 200
-    assert "__pageProxyPrefix" in response.text
+    assert "__serverProxyPrefix" in response.text
     assert "window.fetch=(input,init)=>" in response.text
-    assert "location.pathname.replace" in response.text
+    assert "input='.'+input" in response.text
 
 
 def test_forwarded_prefix_is_not_double_added_to_fetch_urls(tmp_path):
@@ -26,5 +26,5 @@ def test_forwarded_prefix_is_not_double_added_to_fetch_urls(tmp_path):
     assert session
     client.cookies.set("remote_admin_session", session, path="/")
     html = client.get("/", headers=headers).text
-    assert "fetch('/envser/api/" in html
+    assert "fetch('./api/" in html
     assert "__serverProxyPrefix=\"/envser\"" in html
