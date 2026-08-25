@@ -181,6 +181,11 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "/static/js/echarts.min.js" in html
         assert "cdn.jsdelivr.net" not in html
         assert "script-src 'self' 'unsafe-inline'" in html
+        assert "window.statsPresetDays=days" in html
+        assert "liveEnd=new Date()" in html
+        assert "type:'time'" in html
+        assert "step:'end'" in html
+        assert "min:0" in html
         static = client.get("/static/js/echarts.min.js")
         assert static.status_code == 200
         assert static.headers["content-type"].startswith("text/javascript")
