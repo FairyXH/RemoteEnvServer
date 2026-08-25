@@ -453,8 +453,8 @@ class Database:
                 SELECT u.device_id, (u.occurred_at / ?) * ? AS bucket, COUNT(*) AS count
                 FROM upload_events u
                 INNER JOIN devices d ON d.device_id=u.device_id
-                INNER JOIN tokens t ON t.device_id=u.device_id AND t.kind='device'
-                WHERE u.occurred_at>=? AND u.occurred_at<?
+                WHERE EXISTS (SELECT 1 FROM tokens t WHERE t.device_id=u.device_id AND t.kind='device')
+                AND u.occurred_at>=? AND u.occurred_at<?
                 GROUP BY u.device_id,bucket ORDER BY bucket
                 """,
                 (bucket_ms, bucket_ms, start_ms, end_ms),
