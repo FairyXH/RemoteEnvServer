@@ -169,6 +169,10 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "chartYScale" in html
         assert "chart-y-grid" in html
         assert "chart-y-tick" in html
+        assert "<button id=\"tokenCreateSubmit\"" in html
+        assert "let tokenCreateInFlight=false" in html
+        assert "statisticsRequestId=0" in html
+        assert "requestId!==mgmt[key].requestId" in html
         assert "chartPlotTop" in html
         assert "chartPlotBottom" in html
         assert "Math.min(...points.map" not in html
@@ -420,6 +424,27 @@ def test_statistics_records_upload_and_consumer_access_events(tmp_path):
         listed = client.get("/api/tokens").json()["tokens"]
         consumer_record = next(item for item in listed if item["token_value"] == consumer_token)
         assert consumer_record["access_count"] == 1
+
+
+
+def test_statistics_excludes_events_after_token_deletion(tmp_path):
+    with make_client(tmp_path) as client:
+        device_token = create_token(client, kind="device", device_id="deleted-stats", label="collector")
+        with client.websocket_connect("/ws") as collector:
+            auth_collector(collector, device_token, "deleted-stats")
+            collector.receive_json()
+            collector.send_json({
+                "type": "environment_data", "version": 1, "device_id": "deleted-stats",
+                "data_type": "wifi", "timestamp": 1755745200123, "sequence": 1,
+                "data": {"networks": [{"ssid": "deleted"}]},
+            })
+            collector.receive_json()
+        listed = client.get("/api/tokens").json()["tokens"]
+        token_id = next(item["id"] for item in listed if item["token_value"] == device_token)
+        assert client.delete(f"/api/tokens/{token_id}").status_code == 200
+        end = int(time.time() * 1000) + 1000
+        body = client.get(f"/api/statistics?start={end - 86400000}&end={end}").json()
+        assert "deleted-stats" not in body["uploads"]
 
 
 

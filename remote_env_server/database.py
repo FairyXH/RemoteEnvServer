@@ -449,11 +449,24 @@ class Database:
         bucket_ms = 60000
         with self._lock:
             uploads = self._conn.execute(
-                "SELECT device_id, (occurred_at / ?) * ? AS bucket, COUNT(*) AS count FROM upload_events WHERE occurred_at>=? AND occurred_at<? GROUP BY device_id,bucket ORDER BY bucket",
+                """
+                SELECT u.device_id, (u.occurred_at / ?) * ? AS bucket, COUNT(*) AS count
+                FROM upload_events u
+                INNER JOIN devices d ON d.device_id=u.device_id
+                INNER JOIN tokens t ON t.device_id=u.device_id AND t.kind='device'
+                WHERE u.occurred_at>=? AND u.occurred_at<?
+                GROUP BY u.device_id,bucket ORDER BY bucket
+                """,
                 (bucket_ms, bucket_ms, start_ms, end_ms),
             ).fetchall()
             accesses = self._conn.execute(
-                "SELECT device_id, (occurred_at / ?) * ? AS bucket, COUNT(*) AS count FROM access_events WHERE occurred_at>=? AND occurred_at<? GROUP BY device_id,bucket ORDER BY bucket",
+                """
+                SELECT a.device_id, (a.occurred_at / ?) * ? AS bucket, COUNT(*) AS count
+                FROM access_events a
+                INNER JOIN tokens t ON t.id=a.token_id
+                WHERE a.occurred_at>=? AND a.occurred_at<?
+                GROUP BY a.device_id,bucket ORDER BY bucket
+                """,
                 (bucket_ms, bucket_ms, start_ms, end_ms),
             ).fetchall()
         def series(rows):
