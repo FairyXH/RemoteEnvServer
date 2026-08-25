@@ -178,6 +178,13 @@ def test_dashboard_exposes_totp_settings_page(tmp_path):
         assert "Math.min(...points.map" not in html
         assert "Math.max(...points.map" not in html
         assert "return setRange(1)" not in html.split("function loadStatistics",1)[1].split("function renderChartDevicePicker",1)[0]
+        assert "/static/js/echarts.min.js" in html
+        assert "cdn.jsdelivr.net" not in html
+        assert "script-src 'self' 'unsafe-inline'" in html
+        static = client.get("/static/js/echarts.min.js")
+        assert static.status_code == 200
+        assert static.headers["content-type"].startswith("text/javascript")
+        assert len(static.content) > 900_000
 
 
 def test_chart_view_model_fills_each_device_and_tooltip_reads_zero_bucket(tmp_path):
