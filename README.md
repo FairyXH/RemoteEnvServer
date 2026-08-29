@@ -76,7 +76,7 @@ docs/api.md                     HTTP API 与 WebSocket 协议参考
 }
 ```
 
-`timestamp` 使用 Unix epoch 毫秒；`sequence` 用于识别重复或乱序消息；`data_type` 必须匹配小写字母开头、最长 64 个字符的协议规则。二进制内容必须在 JSON 中编码为 Base64 或 HEX。服务端保存和转发 `data` 的扩展字段，不应依赖固定字段白名单。
+`timestamp` 使用 Unix epoch 毫秒；`sequence` 建议使用发送时的 Unix epoch 毫秒值，并且对同一 `device_id + data_type` 必须严格递增，进程重启、断线重连和重新上传不得重置为 `0`。服务端用它识别重复或乱序消息；同一毫秒发送多条消息时必须使用 `last_sequence + 1`。二进制内容必须在 JSON 中编码为 Base64 或 HEX。服务端保存和转发 `data` 的扩展字段，不应依赖固定字段白名单。WiFi、Bluetooth/BLE、蜂窝基站、GNSS/GPS、传感器和 SIM 数据的推荐字段格式见 `docs/api.md` 的“数据模型和字段字典”。
 
 ## 5. 安装与启动
 
