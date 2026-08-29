@@ -1336,11 +1336,11 @@ Collector 会话收到全部设备列表；Consumer 只收到授权的 `role=col
 | `device_id` | string | 是 | 长度 1-128；必须等于当前 Collector 会话 ID |
 | `data_type` | string | 是 | 长度 1-64；归一为小写，匹配协议正则 |
 | `timestamp` | integer | 是 | 必须大于 0；数据采集时间，epoch 毫秒 |
-| `sequence` | integer | 是 | 必须 `>=0`；同设备同数据类型必须严格大于缓存中的上一序列号 |
+| `sequence` | integer | 是 | 必须 `>=0`；建议直接使用发送时的 Unix epoch 毫秒时间戳；对同一 `device_id + data_type` 必须严格递增，不能因进程重启、断线重连或重新上传而重置为 `0` |
 | `data` | object | 是 | 任意 JSON 对象；服务端原样保存和转发 |
 | 其他字段 | 任意 JSON 值 | 否 | 因 Envelope `extra=allow` 被保留，并随 Envelope 保存/转发 |
 
-服务端处理顺序：校验上传者角色、按设备限流、校验 Envelope、校验设备身份、拒绝不新于缓存的序列号、保存最新数据和上传事件、返回 `data_result`、异步广播给符合权限和数据类型订阅的 Consumer。
+服务端处理顺序：校验上传者角色、按设备限流、校验 Envelope、校验设备身份、拒绝不新于缓存的序列号、保存最新数据和上传事件、返回 `data_result`、异步广播给符合权限和数据类型订阅的 Consumer。当前实现按同一 `device_id + data_type` 的最新快照比较：新消息的 `sequence` 必须大于缓存中的序列号，否则返回 `sequence_rejected`。因此 Collector 必须把序列号持久化或由可靠的 Unix 毫秒时钟生成；不要在每次启动、重连或重复发送时从 `0` 开始。若服务端缓存被清空，历史序列号不会由服务端另行保存，生产端仍应使用不会回退的持久化序列号策略。
 
 当前每个设备上传速率默认最多 60 次/60 秒；超过返回 `rate_limited`。单条 WebSocket Text Frame UTF-8 编码后最大 1 MiB；超出返回 `payload_too_large`。
 
@@ -1499,18 +1499,246 @@ Consumer 收到 ping 后服务还会为当前订阅重新进行权限检查并�
   "device_id":"collector-example",
   "data_type":"sensor.temperature",
   "timestamp":1760000000000,
-  "sequence":0,
+  "sequence":1760000000000,
   "data":{}
 }
 ```
 
-`data_type` 合法示例：`wifi`、`bluetooth`、`cell`、`gnss.route`、`sensor-temperature_v2`。非法示例：`WiFi type`、`1wifi`、`_wifi`、长度超过 64 的字符串。
+`data_type` 合法示例：`wifi`、`bluetooth`、`ble`、`cell`、`cellular`、`gnss`、`gnss.route`、`sensor.temperature`、`sensor-temperature_v2`。非法示例：`WiFi type`、`1wifi`、`_wifi`、长度超过 64 的字符串。
 
-### 9.4 Token 对象
+### 9.4 `sequence` 序列号规则（强制接入约定）
+
+`sequence` 用于拒绝重复、回退和乱序上传。推荐规则如下：
+
+1. 使用发送时的 Unix epoch 毫秒整数，通常直接取 `now_ms()`；
+2. 对同一 `device_id + data_type`，后发消息的 `sequence` 必须严格大于上一条已接受消息；
+3. 同一毫秒内生成多条消息时使用 `max(unix_epoch_milliseconds(), last_sequence + 1)`；
+4. Collector 必须持久化最后序列号，或维护跨进程、跨重连的单调计数器；进程重启、断线重连和重新上传都不能重置为 `0`；
+5. 不同 `data_type` 可以分别维护序列号；
+6. `timestamp` 是数据采集时间，`sequence` 是消息版本/上传顺序，二者语义不同；
+7. 当前服务端只比较缓存中的同一 `device_id + data_type`，不提供跨类型全局序列号；服务端缓存删除后也不会保留历史序列号。
+
+推荐生成逻辑：
+
+```text
+last = load_persisted_sequence(device_id, data_type) or 0
+sequence = max(unix_epoch_milliseconds(), last + 1)
+save_persisted_sequence(device_id, data_type, sequence)
+send(environment_envelope(sequence=sequence, ...))
+```
+
+例如上一次 `wifi` 的 `sequence` 为 `1760000000000`，重启后即使系统时间仍返回该值，也必须发送 `1760000000001` 或更大值。发送 `0`、相同值或更小值会收到：
+
+```json
+{"type":"error","code":"sequence_rejected","message":"sequence is not newer","retryable":true}
+```
+
+### 9.5 `data` 对象总则
+
+`data` 必须是 JSON object。RemoteEnvServer 不对其内部字段执行固定白名单校验，而是保存并转发完整对象；以下是本项目推荐的互操作格式。生产者可以增加扩展字段，但已定义字段的类型、单位和语义不得改变。
+
+| 约定 | 格式 |
+|---|---|
+| 无值 | 使用 `null`；空集合使用 `[]`，不要用空字符串伪造数值 |
+| 时间 | Unix epoch 毫秒整数 |
+| 经纬度 | JSON number；纬度 `-90..90`，经度 `-180..180` |
+| 信号强度 | `rssi`/`signal_dbm` 为 dBm number，通常为负数 |
+| MAC | `xx:xx:xx:xx:xx:xx`，项目内统一大小写 |
+| 二进制 | `raw`/`manufacturer_data` 使用 Base64；`rawHex` 使用偶数长度 HEX；`rawLength` 为解码字节数 |
+| 数值 | 计算字段使用 JSON number，不要传带单位的字符串 |
+| 扩展 | 推荐小写 snake_case；新增字段应向后兼容 |
+
+### 9.6 WiFi：`data_type = "wifi"`
+
+```json
+{
+  "scan_started_at":1760000000000,
+  "scan_finished_at":1760000000123,
+  "interface":"wlan0",
+  "networks":[
+    {
+      "ssid":"test-network",
+      "bssid":"02:00:00:00:00:01",
+      "rssi":-42,
+      "frequency_mhz":2412,
+      "channel":1,
+      "security":["WPA2-PSK"],
+      "hidden":false,
+      "timestamp":1760000000100
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `scan_started_at`/`scan_finished_at` | integer | 扫描窗口起止时间，epoch 毫秒 |
+| `interface` | string | 扫描接口名，如 `wlan0` |
+| `networks` | object[] | AP 列表；无结果传 `[]` |
+| `ssid` | string/null | 网络名称；隐藏网络可为 `null` 或空字符串，项目内应统一 |
+| `bssid` | string | AP MAC 地址，推荐冒号分隔十六进制 |
+| `rssi` | number | 接收信号强度，dBm，如 `-42` |
+| `frequency_mhz` | integer | 频率 MHz，如 `2412`、`5180` |
+| `channel` | integer | WiFi 信道号 |
+| `security` | string[] | 如 `OPEN`、`WPA2-PSK`、`WPA3-SAE` |
+| `hidden` | boolean | 是否隐藏 SSID |
+| `timestamp` | integer | 单条 AP 记录的采集时间，epoch 毫秒 |
+
+可扩展 `channel_width_mhz`、`standard`、`is_connected`、`vendor_oui` 等字段。服务端不重新计算或验证 BSSID、频率和信号值。
+
+### 9.7 Bluetooth/BLE：`data_type = "bluetooth"` 或 `"ble"`
+
+```json
+{
+  "scan_started_at":1760000000000,
+  "scan_finished_at":1760000000200,
+  "technology":"ble",
+  "devices":[
+    {
+      "address":"02:00:00:00:00:02",
+      "address_type":"random",
+      "name":"Beacon-01",
+      "rssi":-61,
+      "tx_power":-4,
+      "manufacturer_id":76,
+      "manufacturer_data":"<base64>",
+      "service_uuids":["0000180f-0000-1000-8000-00805f9b34fb"],
+      "service_data":{"0000180f-0000-1000-8000-00805f9b34fb":"<base64>"},
+      "raw":"<base64>",
+      "rawHex":"020000000002",
+      "rawLength":6,
+      "timestamp":1760000000150
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `scan_started_at`/`scan_finished_at` | integer | 扫描窗口起止时间，epoch 毫秒 |
+| `technology` | string | 推荐 `ble` 或 `bluetooth_classic` |
+| `devices` | object[] | 发现设备列表；无结果传 `[]` |
+| `address` | string/null | 设备 MAC 或稳定匿名地址 |
+| `address_type` | string | BLE 地址类型，如 `public`、`random`、`static_random` |
+| `name` | string/null | 广播名称/设备名称 |
+| `rssi` | number | 接收信号强度，dBm |
+| `tx_power` | number/null | 广播声明的发射功率，dBm |
+| `manufacturer_id` | integer/null | Bluetooth SIG 公司标识 |
+| `manufacturer_data` | string | 厂商数据，Base64 |
+| `service_uuids` | string[] | 服务 UUID |
+| `service_data` | object | UUID 到 Base64 数据的映射 |
+| `raw`/`rawHex`/`rawLength` | string/string/integer | 原始字节、HEX 和解码长度 |
+| `timestamp` | integer | 单条发现记录时间，epoch 毫秒 |
+
+经典 Bluetooth 和 BLE 可共用上述结构；通过 `technology` 区分。`rssi`、`tx_power` 和 `manufacturer_id` 必须传数值而不是带单位的字符串。若同时传原始字节和解析字段，解析字段应与原始字节一致；服务端只透传，不负责二者一致性验证。
+
+### 9.8 蜂窝基站：`data_type = "cell"` 或 `"cellular"`
+
+```json
+{
+  "observed_at":1760000000000,
+  "network_type":"LTE",
+  "sim_slot":0,
+  "registered":true,
+  "serving":{
+    "radio":"LTE","mcc":460,"mnc":"01","tac":12345,"cid":268435457,
+    "pci":101,"arfcn":1650,"rssi":-82,"rsrp":-95,"rsrq":-12,"asu":35
+  },
+  "neighbors":[
+    {"radio":"LTE","mcc":460,"mnc":"01","tac":12345,"cid":268435458,
+     "pci":102,"arfcn":1650,"rssi":-90,"rsrp":-104,"rsrq":-15}
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `observed_at` | integer | 观测时间，epoch 毫秒 |
+| `network_type` | string | `GSM`、`WCDMA`、`LTE` 或 `NR` |
+| `sim_slot` | integer | SIM 卡槽，通常从 `0` 开始 |
+| `registered` | boolean | 是否注册到移动网络 |
+| `serving` | object | 当前服务小区 |
+| `neighbors` | object[] | 邻区列表；无结果传 `[]` |
+| `radio` | string | 该小区无线制式 |
+| `mcc` | integer/string | Mobile Country Code，通常 3 位；需保留前导零时用 string |
+| `mnc` | integer/string | Mobile Network Code；需保留前导零时用 string |
+| `lac` | integer | GSM/WCDMA 的 Location Area Code |
+| `tac` | integer | LTE/NR 的 Tracking Area Code |
+| `cid` | integer | Cell ID；LTE/NR 可能较大，不能截断 |
+| `pci` | integer | LTE/NR Physical Cell ID |
+| `arfcn` | integer | 频道号 |
+| `rssi` | number | RSSI；项目内统一单位，推荐 dBm |
+| `rsrp` | number | LTE/NR Reference Signal Received Power，通常 dBm |
+| `rsrq` | number | LTE/NR Reference Signal Received Quality，通常 dB |
+| `asu` | number | Android/平台 ASU 值，不等同于 dBm |
+
+GSM/WCDMA 通常使用 `lac + cid`，LTE 使用 `tac + cid + pci + rsrp`，NR 可增加 `nci`、`nrarfcn`、`ss_rsrp`、`ss_rsrq`、`ss_sinr`。未知 MCC/MNC/LAC/TAC/CID 应使用 `null` 或省略，不要统一填 `0`，避免与真实标识混淆。
+
+### 9.9 GNSS/GPS：`data_type = "gnss"` 或 `"gnss.route"`
+
+单点：
+
+```json
+{
+  "fix_at":1760000000000,"provider":"gps","latitude":39.9042,"longitude":116.4074,
+  "altitude_m":43.2,"accuracy_m":5.8,"speed_mps":1.2,"bearing_deg":90.0,
+  "satellites":18,"fix_quality":"3d","mocked":false
+}
+```
+
+轨迹：
+
+```json
+{"route_id":"route-example-01","points":[
+  {"timestamp":1760000000000,"latitude":39.9042,"longitude":116.4074,"altitude_m":43.2,"accuracy_m":5.8},
+  {"timestamp":1760000001000,"latitude":39.9043,"longitude":116.4075,"altitude_m":43.3,"accuracy_m":6.1}
+]}
+```
+
+`latitude`/`longitude` 为 number；高度和精度单位米，速度单位 m/s，方向为 `0..360` 度，`satellites` 为整数，`mocked` 表示是否为模拟位置。服务端不验证位置真实性。
+
+### 9.10 传感器：`data_type = "sensor.<name>"`
+
+三轴传感器：
+
+```json
+{"sensor":"accelerometer","unit":"m/s2","sampling_hz":50.0,"samples":[
+  {"timestamp":1760000000000,"x":0.01,"y":9.80,"z":0.12}
+]}
+```
+
+环境传感器：
+
+```json
+{"readings":[
+  {"timestamp":1760000000000,"sensor":"temperature","value":23.5,"unit":"degC"},
+  {"timestamp":1760000000000,"sensor":"humidity","value":45.2,"unit":"percent"}
+]}
+```
+
+建议为每种传感器使用稳定类型，如 `sensor.accelerometer`、`sensor.gyroscope`、`sensor.temperature`。采样时间使用 epoch 毫秒；数值使用 JSON number；单位必须明确，例如 `m/s2`、`rad/s`、`degC`、`percent`、`hPa`、`lux`；同一字段不能无标识地切换单位。
+
+### 9.11 SIM/订阅状态：`data_type = "sim"`
+
+```json
+{
+  "sim_slot":0,"present":true,"operator_name":"Example Operator","mcc":"460","mnc":"01",
+  "country_iso":"cn","roaming":false,"network_type":"LTE",
+  "subscription_id_hash":"<anonymized-id>"
+}
+```
+
+`mcc`/`mnc` 推荐使用 string 以保留前导零；`sim_slot` 从 `0` 开始。IMSI、ICCID 和电话号码等敏感字段默认不要明文发送；如确需发送，应在上层协议约定脱敏或加密。
+
+### 9.12 自定义数据类型
+
+任何匹配 `^[a-z][a-z0-9_.-]{0,63}$` 的类型都可使用，例如 `battery`、`network.dns`、`custom.vendor_metric`。自定义类型必须保证 `data` 顶层为 object、字段类型/单位/时间语义稳定、二进制使用 Base64/HEX、序列号严格递增；不要用已定义的 `wifi`、`bluetooth`、`cell` 名称承载不兼容结构。
+
+### 9.13 Token 对象
 
 见 [6.3](#63-get-apitokens-查询-token)。`created_at` 和 `last_used_at` 为 epoch 毫秒；`last_used_at` 在成功 WebSocket 认证时更新。
 
-### 9.5 分页对象
+### 9.14 分页对象
 
 ```json
 {"page":1,"page_size":25,"total":100}
@@ -1568,7 +1796,7 @@ Consumer 收到 ping 后服务还会为当前订阅重新进行权限检查并�
 2. Collector 连接 `/ws` 或公开目录下的 `/envser/ws`；
 3. 第一帧发送 `role=collector` 的 `auth`，其中 `device_id` 必须等于 Token 绑定值，并附设备元数据；
 4. 等待 `auth_result.success=true` 和 `device_list`；
-5. 从 `sequence=0` 或持久化的下一序列号开始发送 `environment_data`；
+5. 从持久化的下一序列号开始发送 `environment_data`（建议使用 Unix 毫秒时间戳，禁止每次启动从 `0` 重置）；
 6. 收到 `data_result` 后视为服务端已保存；
 7. 定期发送 `heartbeat` 或 `ping`；
 8. 断线按退避策略重连并重新认证。
