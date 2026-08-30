@@ -10,6 +10,10 @@ def test_dashboard_has_structured_renderer_for_all_standard_data_types():
     assert "<pre class=\\\"data-json\\\">" not in script
     assert "data_type_normalized" in script
     assert "renderStructuredData" in script
+    assert "data-table-scroll" in script
+    assert 'class="data-table"' in script
+    assert "overflow-wrap:anywhere" in DASHBOARD_HTML
+    assert "word-break:break-word" in DASHBOARD_HTML
     assert "已连接" in script
     assert "网关" in script
     assert "DNS 服务器" in script
