@@ -139,8 +139,10 @@ class Database:
                     payload_bytes INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_access_events_time ON access_events(occurred_at);
+                CREATE INDEX IF NOT EXISTS idx_access_events_time_device ON access_events(occurred_at, device_id);
                 CREATE INDEX IF NOT EXISTS idx_access_events_token ON access_events(token_id, occurred_at);
                 CREATE INDEX IF NOT EXISTS idx_upload_events_time ON upload_events(occurred_at);
+                CREATE INDEX IF NOT EXISTS idx_upload_events_time_device ON upload_events(occurred_at, device_id);
                 """
             )
             device_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(devices)").fetchall()}
@@ -447,7 +449,11 @@ class Database:
         return {int(row["token_id"]): int(row["count"]) for row in rows}
 
     def statistics(self, start_ms: int, end_ms: int, bucket_ms: int = 3600000) -> dict[str, Any]:
-        bucket_ms = 60000
+        # Keep a single statistics response bounded for long-running installations.
+        bucket_ms = max(60000, int(bucket_ms or 60000))
+        span = max(1, end_ms - start_ms)
+        bucket_ms = max(bucket_ms, (span + 9999) // 10000)
+        bucket_ms = ((bucket_ms + 59999) // 60000) * 60000
         with self._lock:
             uploads = self._conn.execute(
                 """
