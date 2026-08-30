@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .models import DATA_TYPE_ALIASES, normalize_data_type
 
 TOKEN_PREFIX = "rev1_"
 ADMIN_PASSWORD_KEY = "admin_password_hash"
@@ -553,6 +554,19 @@ class Database:
                 (envelope["device_id"], len(encoded.encode("utf-8")), now_ms()),
             )
 
+    def latest_sequence(self, device_id: str, data_type: str) -> int | None:
+        """Return the newest sequence across canonical and historical type keys."""
+        canonical = normalize_data_type(data_type)
+        aliases = [canonical]
+        aliases.extend(historical for historical, target in DATA_TYPE_ALIASES.items() if target == canonical)
+        placeholders = ",".join("?" for _ in aliases)
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT MAX(sequence) AS sequence FROM latest_data WHERE device_id=? AND data_type IN ({placeholders})",
+                [device_id, *aliases],
+            ).fetchone()
+        return int(row["sequence"]) if row and row["sequence"] is not None else None
+
     def latest_for(self, device_id: str, data_types: set[str] | None = None) -> list[dict[str, Any]]:
         import json
 
@@ -561,7 +575,13 @@ class Database:
                 "SELECT envelope_json FROM latest_data WHERE device_id=? ORDER BY data_type", (device_id,)
             ).fetchall()
         result = [json.loads(row["envelope_json"]) for row in rows]
-        return [row for row in result if data_types is None or row["data_type"] in data_types]
+        if data_types is None:
+            return result
+        canonical_types = {normalize_data_type(value) for value in data_types}
+        return [
+            row for row in result
+            if normalize_data_type(row.get("data_type", "other")) in canonical_types
+        ]
 
     def record_connection(self, role: str, device_id: str | None, remote: str) -> int:
         with self._lock, self._conn:
