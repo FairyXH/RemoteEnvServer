@@ -28,6 +28,40 @@ def test_standard_data_fields_are_typed_and_extensions_survive():
     assert envelope.data["vendor_object"] == {"foo": "bar"}
 
 
+def test_wifi_connection_details_are_supported():
+    envelope = EnvironmentEnvelope.model_validate({
+        "device_id": "d1", "timestamp": 1760000000000, "sequence": 1,
+        "data_type": "wifi", "data": {
+            "is_connected": True,
+            "gateway": "192.168.1.1",
+            "dns_servers": ["1.1.1.1", "8.8.8.8"],
+            "ip_address": "192.168.1.20",
+        },
+    })
+    assert envelope.data["is_connected"] is True
+    assert envelope.data["gateway"] == "192.168.1.1"
+    assert envelope.data["dns_servers"] == ["1.1.1.1", "8.8.8.8"]
+
+
+def test_connected_wifi_requires_connection_details():
+    import pytest
+    with pytest.raises(ValueError):
+        EnvironmentEnvelope.model_validate({
+            "device_id": "d1", "timestamp": 1760000000000, "sequence": 1,
+            "data_type": "wifi", "data": {"is_connected": True},
+        })
+    with pytest.raises(ValueError):
+        EnvironmentEnvelope.model_validate({
+            "device_id": "d1", "timestamp": 1760000000000, "sequence": 1,
+            "data_type": "wifi", "data": {
+                "is_connected": True,
+                "gateway": "invalid",
+                "dns_servers": ["1.1.1.1"],
+                "ip_address": "192.168.1.20",
+            },
+        })
+
+
 def test_invalid_standard_field_is_rejected():
     import pytest
     with pytest.raises(ValueError):

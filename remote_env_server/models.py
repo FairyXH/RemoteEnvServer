@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import re
 from typing import Any, Literal
 
@@ -67,7 +68,37 @@ class WiFiData(ExtraModel):
     scan_started_at: StrictInt | None = Field(default=None, gt=0)
     scan_finished_at: StrictInt | None = Field(default=None, gt=0)
     interface: str | None = None
+    is_connected: bool = False
+    gateway: str | None = None
+    dns_servers: list[str] = Field(default_factory=list)
+    ip_address: str | None = None
     networks: list[WiFiNetwork] = Field(default_factory=list)
+
+    @field_validator("gateway", "ip_address")
+    @classmethod
+    def validate_ip_address(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                ipaddress.ip_address(value)
+            except ValueError as error:
+                raise ValueError("WiFi connection addresses must be valid IPv4/IPv6 strings") from error
+        return value
+
+    @field_validator("dns_servers")
+    @classmethod
+    def validate_dns_servers(cls, value: list[str]) -> list[str]:
+        for address in value:
+            try:
+                ipaddress.ip_address(address)
+            except ValueError as error:
+                raise ValueError("dns_servers must contain valid IPv4/IPv6 strings") from error
+        return value
+
+    @model_validator(mode="after")
+    def validate_connection_details(self) -> "WiFiData":
+        if self.is_connected and (not self.gateway or not self.dns_servers or not self.ip_address):
+            raise ValueError("connected WiFi data requires gateway, dns_servers, and ip_address")
+        return self
 
 
 class BluetoothDevice(ExtraModel):

@@ -1593,6 +1593,10 @@ send(environment_envelope(sequence=sequence, ...))
 |---|---|---|
 | `scan_started_at`/`scan_finished_at` | integer | 扫描窗口起止时间，epoch 毫秒 |
 | `interface` | string | 扫描接口名，如 `wlan0` |
+| `is_connected` | boolean | 当前是否已连接到 Wi-Fi；`false` 时不要求连接详情 |
+| `gateway` | string | 条件必填；`is_connected=true` 时为当前连接网络的默认网关，必须是 IPv4/IPv6 字符串 |
+| `dns_servers` | string[] | 条件必填；`is_connected=true` 时至少包含一个 IPv4/IPv6 DNS 服务器地址 |
+| `ip_address` | string | 条件必填；`is_connected=true` 时为当前 Wi-Fi 接口 IPv4/IPv6 地址 |
 | `networks` | object[] | AP 列表；无结果传 `[]` |
 | `ssid` | string/null | 网络名称；隐藏网络可为 `null` 或空字符串，项目内应统一 |
 | `bssid` | string | AP MAC 地址，推荐冒号分隔十六进制 |
@@ -1603,7 +1607,21 @@ send(environment_envelope(sequence=sequence, ...))
 | `hidden` | boolean | 是否隐藏 SSID |
 | `timestamp` | integer | 单条 AP 记录的采集时间，epoch 毫秒 |
 
-可扩展 `channel_width_mhz`、`standard`、`is_connected`、`vendor_oui` 等字段。服务端不重新计算或验证 BSSID、频率和信号值。
+当 `is_connected=true` 时，`gateway`、`dns_servers` 和 `ip_address` 必须同时提供；当 `is_connected=false` 或省略时，不应伪造连接详情。可扩展 `channel_width_mhz`、`standard`、`vendor_oui` 等字段。服务端不重新计算或验证 BSSID、频率和信号值。
+
+已连接 Wi-Fi 示例：
+
+```json
+{
+  "is_connected": true,
+  "gateway": "192.168.1.1",
+  "dns_servers": ["192.168.1.1", "1.1.1.1"],
+  "ip_address": "192.168.1.20",
+  "networks": []
+}
+```
+
+以上地址字段均为 JSON string，内容必须是合法 IPv4 或 IPv6 地址；`dns_servers` 是 DNS 地址数组，不是逗号分隔字符串。
 
 ### 9.7 Bluetooth：`data_type = "bluetooth"`
 
