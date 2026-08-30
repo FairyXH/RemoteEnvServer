@@ -12,6 +12,11 @@ def test_dashboard_has_structured_renderer_for_all_standard_data_types():
     assert "renderStructuredData" in script
     assert "data-table-scroll" in script
     assert 'class="data-table"' in script
+    assert "data-type-card" in script
+    assert "data-type-summary" in script
+    assert "dataRaw" in script
+    assert "扩展字段原始 JSON" in script
+    assert "环境数据原始 JSON" in script
     assert "overflow-wrap:anywhere" in DASHBOARD_HTML
     assert "word-break:break-word" in DASHBOARD_HTML
     assert "已连接" in script
