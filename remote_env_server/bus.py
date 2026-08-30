@@ -12,7 +12,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from .database import Database, TokenRecord, now_ms, token_fingerprint
-from .models import AuthMessage, DeviceRegistration, EnvironmentEnvelope, HeartbeatMessage, SubscriptionMessage
+from .models import AuthMessage, DeviceRegistration, EnvironmentEnvelope, HeartbeatMessage, SubscriptionMessage, normalize_data_type
 
 LOGGER = logging.getLogger("remote_env.server")
 
@@ -212,8 +212,8 @@ class RemoteBus:
         if envelope.device_id != session.device_id:
             await self.send_error(session.websocket, "unknown_device", "device identity mismatch", False)
             return
-        latest = self.database.latest_for(envelope.device_id, {envelope.data_type})
-        if latest and envelope.sequence <= latest[0].get("sequence", -1):
+        latest_sequence = self.database.latest_sequence(envelope.device_id, envelope.data_type)
+        if latest_sequence is not None and envelope.sequence <= latest_sequence:
             await self.send_error(session.websocket, "sequence_rejected", "sequence is not newer", True)
             return
         payload = envelope.model_dump()
@@ -329,7 +329,7 @@ class RemoteBus:
                 session for session in self.sessions
                 if session.role == "consumer"
                 and self.consumer_can_access(session, payload["device_id"])
-                and payload["data_type"] in session.subscriptions.get(payload["device_id"], set())
+                and normalize_data_type(payload["data_type"]) in session.subscriptions.get(payload["device_id"], set())
             ]
         for session in sessions:
             self.database.record_access_event(
