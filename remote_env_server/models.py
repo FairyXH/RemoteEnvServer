@@ -4,7 +4,7 @@ import base64
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, field_validator, model_validator
 
 
 DataType = Literal["wifi", "bluetooth", "cell", "gps", "gnss", "sensor", "environment", "other"]
@@ -29,6 +29,10 @@ def normalize_data_type(value: str, *, allow_alias: bool = True) -> str:
     value = value.strip().lower()
     if allow_alias:
         value = DATA_TYPE_ALIASES.get(value, value)
+        if value.startswith("sensor."):
+            value = "sensor"
+        elif value.startswith("gnss."):
+            value = "gnss"
     if value not in STANDARD_DATA_TYPES:
         raise ValueError(f"unsupported data_type: {value}")
     return value
@@ -41,19 +45,19 @@ class ExtraModel(BaseModel):
 class WiFiNetwork(ExtraModel):
     ssid: str | None = None
     bssid: str | None = Field(default=None, pattern=r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
-    signal_dbm: float | None = Field(default=None, ge=-150, le=0)
-    rssi: float | None = Field(default=None, ge=-150, le=0)
-    frequency_mhz: float | None = Field(default=None, gt=0)
-    channel: int | None = Field(default=None, ge=0)
+    signal_dbm: StrictFloat | None = Field(default=None, ge=-150, le=0)
+    rssi: StrictFloat | None = Field(default=None, ge=-150, le=0)
+    frequency_mhz: StrictFloat | None = Field(default=None, gt=0)
+    channel: StrictInt | None = Field(default=None, ge=0)
     band: Literal["2_4ghz", "5ghz", "6ghz", "unknown"] | None = None
     security: list[str] | None = None
     hidden: bool | None = None
-    timestamp: int | None = Field(default=None, gt=0)
+    timestamp: StrictInt | None = Field(default=None, gt=0)
 
 
 class WiFiData(ExtraModel):
-    scan_started_at: int | None = Field(default=None, gt=0)
-    scan_finished_at: int | None = Field(default=None, gt=0)
+    scan_started_at: StrictInt | None = Field(default=None, gt=0)
+    scan_finished_at: StrictInt | None = Field(default=None, gt=0)
     interface: str | None = None
     networks: list[WiFiNetwork] = Field(default_factory=list)
 
@@ -62,16 +66,16 @@ class BluetoothDevice(ExtraModel):
     address: str | None = Field(default=None, pattern=r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
     address_type: Literal["public", "random", "static_random", "unknown"] | None = None
     name: str | None = None
-    rssi: float | None = Field(default=None, ge=-150, le=0)
-    tx_power: float | None = None
-    manufacturer_id: int | None = Field(default=None, ge=0, le=65535)
+    rssi: StrictFloat | None = Field(default=None, ge=-150, le=0)
+    tx_power: StrictFloat | None = None
+    manufacturer_id: StrictInt | None = Field(default=None, ge=0, le=65535)
     manufacturer_data: str | None = None
     service_uuids: list[str] | None = None
     service_data: dict[str, str] | None = None
     raw: str | None = None
     rawHex: str | None = None
-    rawLength: int | None = Field(default=None, ge=0)
-    timestamp: int | None = Field(default=None, gt=0)
+    rawLength: StrictInt | None = Field(default=None, ge=0)
+    timestamp: StrictInt | None = Field(default=None, gt=0)
 
     @model_validator(mode="after")
     def validate_binary(self) -> "BluetoothDevice":
@@ -105,59 +109,59 @@ class BluetoothData(ExtraModel):
 class CellObservation(ExtraModel):
     radio: str | None = None
     technology: str | None = None
-    mcc: str | None = Field(default=None, pattern=r"^\\d{1,3}$")
-    mnc: str | None = Field(default=None, pattern=r"^\\d{1,3}$")
-    lac: int | None = Field(default=None, ge=0)
-    tac: int | None = Field(default=None, ge=0)
-    cid: int | None = Field(default=None, ge=0)
-    pci: int | None = Field(default=None, ge=0)
-    arfcn: int | None = Field(default=None, ge=0)
-    rssi: float | None = None
-    signal_dbm: float | None = None
-    rsrp: float | None = None
-    rsrq: float | None = None
-    asu: float | None = None
+    mcc: str | None = Field(default=None, pattern=r"^\d{1,3}$")
+    mnc: str | None = Field(default=None, pattern=r"^\d{1,3}$")
+    lac: StrictInt | None = Field(default=None, ge=0)
+    tac: StrictInt | None = Field(default=None, ge=0)
+    cid: StrictInt | None = Field(default=None, ge=0)
+    pci: StrictInt | None = Field(default=None, ge=0)
+    arfcn: StrictInt | None = Field(default=None, ge=0)
+    rssi: StrictFloat | None = None
+    signal_dbm: StrictFloat | None = None
+    rsrp: StrictFloat | None = None
+    rsrq: StrictFloat | None = None
+    asu: StrictFloat | None = None
 
 
 class CellData(ExtraModel):
-    observed_at: int | None = Field(default=None, gt=0)
+    observed_at: StrictInt | None = Field(default=None, gt=0)
     network_type: str | None = None
-    sim_slot: int | None = Field(default=None, ge=0)
+    sim_slot: StrictInt | None = Field(default=None, ge=0)
     registered: bool | None = None
     serving: CellObservation | None = None
     neighbors: list[CellObservation] = Field(default_factory=list)
 
 
 class GPSPoint(ExtraModel):
-    timestamp: int | None = Field(default=None, gt=0)
-    latitude: float = Field(ge=-90, le=90)
-    longitude: float = Field(ge=-180, le=180)
-    altitude_m: float | None = None
-    accuracy_m: float | None = Field(default=None, ge=0)
+    timestamp: StrictInt | None = Field(default=None, gt=0)
+    latitude: StrictFloat = Field(ge=-90, le=90)
+    longitude: StrictFloat = Field(ge=-180, le=180)
+    altitude_m: StrictFloat | None = None
+    accuracy_m: StrictFloat | None = Field(default=None, ge=0)
 
 
 class GPSData(ExtraModel):
-    fix_at: int | None = Field(default=None, gt=0)
+    fix_at: StrictInt | None = Field(default=None, gt=0)
     provider: str | None = None
-    latitude: float | None = Field(default=None, ge=-90, le=90)
-    longitude: float | None = Field(default=None, ge=-180, le=180)
-    altitude_m: float | None = None
-    accuracy_m: float | None = Field(default=None, ge=0)
-    speed_mps: float | None = Field(default=None, ge=0)
-    bearing_deg: float | None = Field(default=None, ge=0, lt=360)
-    satellites: int | None = Field(default=None, ge=0)
+    latitude: StrictFloat | None = Field(default=None, ge=-90, le=90)
+    longitude: StrictFloat | None = Field(default=None, ge=-180, le=180)
+    altitude_m: StrictFloat | None = None
+    accuracy_m: StrictFloat | None = Field(default=None, ge=0)
+    speed_mps: StrictFloat | None = Field(default=None, ge=0)
+    bearing_deg: StrictFloat | None = Field(default=None, ge=0, lt=360)
+    satellites: StrictInt | None = Field(default=None, ge=0)
     fix_quality: str | None = None
     mocked: bool | None = None
     points: list[GPSPoint] = Field(default_factory=list)
 
 
 class GNSSSatellite(ExtraModel):
-    azimuth_deg: float | None = Field(default=None, ge=0, lt=360)
-    elevation_deg: float | None = Field(default=None, ge=0, le=90)
+    azimuth_deg: StrictFloat | None = Field(default=None, ge=0, lt=360)
+    elevation_deg: StrictFloat | None = Field(default=None, ge=0, le=90)
     type: Literal["gps", "glonass", "galileo", "beidou", "qzss", "navic", "sbas", "unknown"] = "unknown"
-    svid: int = Field(ge=0)
-    frequency_mhz: float | None = Field(default=None, gt=0)
-    snr_db: float | None = None
+    svid: StrictInt = Field(ge=0)
+    frequency_mhz: StrictFloat | None = Field(default=None, gt=0)
+    snr_db: StrictFloat | None = None
     almanac: bool | None = None
     ephemeris: bool | None = None
     used: bool | None = None
@@ -170,27 +174,27 @@ class GNSSData(ExtraModel):
 
 
 class SensorSample(ExtraModel):
-    timestamp: int = Field(gt=0)
-    x: float | None = None
-    y: float | None = None
-    z: float | None = None
-    value: float | None = None
+    timestamp: StrictInt = Field(gt=0)
+    x: StrictFloat | None = None
+    y: StrictFloat | None = None
+    z: StrictFloat | None = None
+    value: StrictFloat | None = None
 
 
 class SensorData(ExtraModel):
     sensor_type: str | None = None
     sensor: str | None = None
     unit: str | None = None
-    sampling_hz: float | None = Field(default=None, gt=0)
-    timestamp: int | None = Field(default=None, gt=0)
-    value: float | None = None
-    values: list[float] | None = None
+    sampling_hz: StrictFloat | None = Field(default=None, gt=0)
+    timestamp: StrictInt | None = Field(default=None, gt=0)
+    value: StrictFloat | None = None
+    values: list[StrictFloat] | None = None
     samples: list[SensorSample] = Field(default_factory=list)
     readings: list[SensorSample] = Field(default_factory=list)
 
 
 class EnvironmentReading(ExtraModel):
-    value: float
+    value: StrictFloat
     unit: Literal["degC", "percent", "hPa", "ppm", "ug/m3", "lux", "dBA"]
 
 
