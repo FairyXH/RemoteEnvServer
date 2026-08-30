@@ -17,8 +17,6 @@ DATA_TYPE_ALIASES = {
     "gps.route": "gps",
     "sensor.temperature": "sensor",
     "sensor.accelerometer": "sensor",
-    "sim": "other",
-    "battery": "other",
 }
 MAX_DATA_TYPES = 32
 HEX_RE = re.compile(r"^[0-9A-Fa-f]*$")

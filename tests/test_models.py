@@ -61,7 +61,22 @@ def test_envelope_numeric_fields_do_not_accept_numeric_strings():
         "device_id": "d1", "timestamp": 1760000000000, "sequence": 1,
         "data_type": "sensor.temperature", "data": {"sensor": "temperature"},
     }).data_type == "sensor"
+def test_historical_type_prefixes_normalize_to_parent_type():
+    assert EnvironmentEnvelope.model_validate({
+        "device_id": "d1", "timestamp": 1760000000000, "sequence": 1,
+        "data_type": "sensor.temperature", "data": {"sensor": "temperature"},
+    }).data_type == "sensor"
     assert EnvironmentEnvelope.model_validate({
         "device_id": "d1", "timestamp": 1760000000000, "sequence": 1,
         "data_type": "gnss.route", "data": {"points": []},
     }).data_type == "gnss"
+
+
+def test_historical_only_types_are_rejected_on_new_upload():
+    import pytest
+    for data_type in ("sim", "battery", "sensor-temperature_v2"):
+        with pytest.raises(ValueError):
+            EnvironmentEnvelope.model_validate({
+                "device_id": "d1", "timestamp": 1760000000000, "sequence": 1,
+                "data_type": data_type, "data": {},
+            })

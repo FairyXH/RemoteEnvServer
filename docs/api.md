@@ -85,9 +85,9 @@ uv run python main.py --prefix /envser
 - 时间字段使用 Unix epoch 毫秒整数，例如 `1760000000000`；
 - 所有时间区间均采用左闭右开 `[start, end)`，即包含 `start`、不包含 `end`；
 - 二进制内容必须在 JSON 内编码为 Base64 或 HEX 字符串；
-- `data_type` 会去除首尾空格并转为小写，必须匹配 `^[a-z][a-z0-9_.-]{0,63}$`；
-- `version` 当前只能为整数 `1`；
-- 服务端不解释 `data` 对象内部的业务字段，只保存和转发；
+- `data_type` 在新上传/订阅中必须是 8 个 canonical 值；兼容别名只在服务端入口归一化；历史未知类型读取为 `other`；
+- `version`、`timestamp`、`sequence` 以及所有标准数字字段必须是 JSON integer/number，不接受字符串数字；
+- 服务端按 `data_type` 选择条件 schema，标准字段严格验证，模型配置 `extra="allow"` 保留全部扩展字段；
 - `data` 必须是 JSON 对象，不能直接传数组、字符串或 `null`；
 - 扩展 Envelope 字段会被允许并随数据保存/转发；认证、订阅、心跳和管理模型则禁止未声明字段（批量接口的设备条目除外，见下文）。
 
@@ -1094,7 +1094,7 @@ Cookie: remote_admin_session=<opaque-session>
 |---|---|---:|---|
 | `start` | integer | `0` | Unix epoch 毫秒；范围起点，必须 `>=0` |
 | `end` | integer/null | 当前时间+1ms | Unix epoch 毫秒；未传时取服务当前时间+1 |
-| `bucket` | integer | `60000` | 请求参数会被接收，但当前数据库实现强制使用 60000ms（1 分钟）聚合；调用方应传 `60000` |
+| `bucket` | integer | `60000` | requested minimum aggregation interval; server rounds up to a minute-aligned interval when the range would exceed 10,000 buckets |
 
 `end` 必须大于 `start`，查询范围不能超过 366 天，否则 `422`。
 
@@ -1122,13 +1122,13 @@ Cookie: remote_admin_session=<opaque-session>
 |---|---|---|
 | `start` | integer | 实际查询起点 |
 | `end` | integer | 实际查询终点（不包含） |
-| `bucket_ms` | integer | 实际聚合粒度，当前固定 `60000` |
+| `bucket_ms` | integer | actual aggregation interval, at least `60000`; may be larger for long ranges |
 | `uploads` | object | 以 Collector `device_id` 为键的上传事件序列 |
 | `accesses` | object | 以 Collector `device_id` 为键的 Consumer 实际发送事件序列 |
 | `bucket` | integer | 分钟桶起点的 epoch 毫秒 |
 | `count` | integer | 该桶内事件数 |
 
-上传事件在服务成功校验并保存 Environment Envelope 时记录；访问事件在缓存回放或实时广播实际发送给 Consumer 时记录。没有事件的时间桶不会返回，客户端绘图应自行补零。当前统计上传查询只统计仍有 `device` Token 绑定的设备。
+上传事件在服务成功校验并保存 Environment Envelope 时记录；访问事件在缓存回放或实时广播实际发送给 Consumer 时记录。没有事件的时间桶不会返回，客户端绘图应自行补零。服务端最多返回约 10,000 个桶；当请求范围较长时，`bucket_ms` 会自动提升并必须按响应值绘图，不得假设固定 1 分钟。
 
 ## 8. WebSocket 协议
 
@@ -1286,9 +1286,9 @@ Collector 会话收到全部设备列表；Consumer 只收到授权的 `role=col
 |---|---|---:|---|
 | `type` | string | 是 | 只能为 `subscribe`、`refresh`、`unsubscribe` |
 | `device_id` | string | 是 | 长度 1-128；目标 Collector ID |
-| `data_types` | string[] | 否 | 最多 32 项；每项按协议正则校验、转小写、去重并保留首次顺序 |
+| `data_types` | string[] | 否 | 最多 32 项；每项必须为 8 个 canonical 值，兼容别名会归一化、去重并保留首次顺序 |
 
-`subscribe` 和 `refresh` 都会登记/更新该设备订阅的数据类型并回放最新数据：`subscribe` 回放消息带 `cached=true`，`refresh` 回放消息带 `cached=false` 且 `refresh=true`。`unsubscribe` 从会话中移除该设备的订阅；当前实现的 `data_types` 只用于响应，不进行部分类型删除，客户端如需保留其他类型应重新发送完整订阅集合。
+`subscribe` 和 `refresh` 都会登记/更新该设备订阅的数据类型并回放最新数据：`subscribe` 回放消息带 `cached=true`，`refresh` 回放消息带 `cached=false` 且 `refresh=true`。这里的 `refresh` 只是服务端缓存回放，不会要求 Collector 立即重新采样；客户端应将其视为 replay。
 
 成功响应：
 
@@ -1334,13 +1334,13 @@ Collector 会话收到全部设备列表；Consumer 只收到授权的 `role=col
 | `type` | string | 是 | 应为 `environment_data`；模型默认值为该值，但上传消息应明确传入 |
 | `version` | integer | 是 | 当前只能为 `1` |
 | `device_id` | string | 是 | 长度 1-128；必须等于当前 Collector 会话 ID |
-| `data_type` | string | 是 | 长度 1-64；归一为小写，匹配协议正则 |
+| `data_type` | string | 是 | 8 个 canonical 值；兼容别名在入口归一化 |
 | `timestamp` | integer | 是 | 必须大于 0；数据采集时间，epoch 毫秒 |
 | `sequence` | integer | 是 | 必须 `>=0`；建议直接使用发送时的 Unix epoch 毫秒时间戳；对同一 `device_id + data_type` 必须严格递增，不能因进程重启、断线重连或重新上传而重置为 `0` |
-| `data` | object | 是 | 任意 JSON 对象；服务端原样保存和转发 |
+| `data` | object | 是 | canonical 类型对应的条件 schema；标准字段强类型验证，未知扩展字段保留 |
 | 其他字段 | 任意 JSON 值 | 否 | 因 Envelope `extra=allow` 被保留，并随 Envelope 保存/转发 |
 
-服务端处理顺序：校验上传者角色、按设备限流、校验 Envelope、校验设备身份、拒绝不新于缓存的序列号、保存最新数据和上传事件、返回 `data_result`、异步广播给符合权限和数据类型订阅的 Consumer。当前实现按同一 `device_id + data_type` 的最新快照比较：新消息的 `sequence` 必须大于缓存中的序列号，否则返回 `sequence_rejected`。因此 Collector 必须把序列号持久化或由可靠的 Unix 毫秒时钟生成；不要在每次启动、重连或重复发送时从 `0` 开始。若服务端缓存被清空，历史序列号不会由服务端另行保存，生产端仍应使用不会回退的持久化序列号策略。
+服务端处理顺序：校验上传者角色、按设备限流、校验 Envelope 与条件 data schema、校验设备身份、按 canonical `(device_id, data_type)` 比较包括历史别名在内的最新序列号、保存最新数据和上传事件、返回 `data_result`、异步广播给符合权限和数据类型订阅的 Consumer。
 
 当前每个设备上传速率默认最多 60 次/60 秒；超过返回 `rate_limited`。单条 WebSocket Text Frame UTF-8 编码后最大 1 MiB；超出返回 `payload_too_large`。
 
@@ -1490,6 +1490,16 @@ Consumer 收到 ping 后服务还会为当前订阅重新进行权限检查并�
 
 ### 9.3 Environment Envelope
 
+`data_type` 的正式协议值严格限定为 8 个：`wifi`、`bluetooth`、`cell`、`gps`、`gnss`、`sensor`、`environment`、`other`。新客户端不得创建同义类型名。服务端在上传入口接受下表历史别名并立即归一化；数据库历史行不改写，读取时通过 `data_type_normalized` 提供显示/路由类型。
+
+| 历史上传值 | canonical 类型 | 新上传状态 |
+|---|---|---|
+| `ble`、`bluetooth_data` | `bluetooth` | 兼容接受，建议迁移 |
+| `cellular` | `cell` | 兼容接受，建议迁移 |
+| `gnss.route`、`gps.route` | `gnss`、`gps` | 兼容接受，建议迁移 |
+| `sensor.<name>` | `sensor` | 兼容接受；具体类型放入 `sensor`/`sensor_type` |
+| 历史 `sim`、`battery` 或其他未知历史值 | `other`（仅读取显示） | 新上传拒绝 |
+
 最小合法 Envelope：
 
 ```json
@@ -1497,14 +1507,24 @@ Consumer 收到 ping 后服务还会为当前订阅重新进行权限检查并�
   "type":"environment_data",
   "version":1,
   "device_id":"collector-example",
-  "data_type":"sensor.temperature",
+  "data_type":"sensor",
   "timestamp":1760000000000,
   "sequence":1760000000000,
-  "data":{}
+  "data":{"sensor_type":"temperature","unit":"degC","value":23.5}
 }
 ```
 
-`data_type` 合法示例：`wifi`、`bluetooth`、`ble`、`cell`、`cellular`、`gnss`、`gnss.route`、`sensor.temperature`、`sensor-temperature_v2`。非法示例：`WiFi type`、`1wifi`、`_wifi`、长度超过 64 的字符串。
+| 字段 | JSON 类型 | 必填 | 格式/范围 | 说明 |
+|---|---|---:|---|---|
+| `type` | string | 是 | `environment_data` | WebSocket 上传消息类型 |
+| `version` | integer | 否 | 当前只能为 `1` | v1 Envelope |
+| `device_id` | string | 是 | 1-128 字符 | 必须与 Collector Token 绑定设备一致 |
+| `data_type` | string | 是 | 8 个 canonical 值；兼容入口别名见上表 | 服务端保存/ACK 使用 canonical 值 |
+| `timestamp` | integer | 是 | `>0`；Unix epoch milliseconds | 数据采集时间 |
+| `sequence` | integer | 是 | `>=0`；同 `(device_id, canonical data_type)` 严格递增 | 消息版本/顺序；不得重启归零 |
+| `data` | object | 是 | JSON object，可为空 | 条件 schema 验证，未知字段保留 |
+
+`data_type` 合法的新值只有上述 8 个；`ble` 等别名只用于兼容旧客户端，不应写入新文档或新客户端代码。
 
 ### 9.4 `sequence` 序列号规则（强制接入约定）
 
@@ -1535,18 +1555,17 @@ send(environment_envelope(sequence=sequence, ...))
 
 ### 9.5 `data` 对象总则
 
-`data` 必须是 JSON object。RemoteEnvServer 不对其内部字段执行固定白名单校验，而是保存并转发完整对象；以下是本项目推荐的互操作格式。生产者可以增加扩展字段，但已定义字段的类型、单位和语义不得改变。
+`data` 必须是 JSON object。服务端按 canonical `data_type` 选择条件 Pydantic schema：标准字段固定类型、格式、范围和单位；所有模型允许并保留未知扩展字段。标准字段同名时按标准定义验证，不能借助扩展字段规则绕过验证。
 
 | 约定 | 格式 |
 |---|---|
-| 无值 | 使用 `null`；空集合使用 `[]`，不要用空字符串伪造数值 |
-| 时间 | Unix epoch 毫秒整数 |
-| 经纬度 | JSON number；纬度 `-90..90`，经度 `-180..180` |
-| 信号强度 | `rssi`/`signal_dbm` 为 dBm number，通常为负数 |
-| MAC | `xx:xx:xx:xx:xx:xx`，项目内统一大小写 |
-| 二进制 | `raw`/`manufacturer_data` 使用 Base64；`rawHex` 使用偶数长度 HEX；`rawLength` 为解码字节数 |
-| 数值 | 计算字段使用 JSON number，不要传带单位的字符串 |
-| 扩展 | 推荐小写 snake_case；新增字段应向后兼容 |
+| 无值 | 使用 `null`；空集合使用 `[]` |
+| 时间 | JSON integer，Unix epoch milliseconds |
+| 数值 | JSON `integer` 或 `number`；禁止 `"-42"`、`"23.5"` 等字符串数字 |
+| 二进制 Base64 | JSON string，标准 Base64 原始 bytes；不是 HEX、普通文本或 Data URI |
+| 二进制 HEX | JSON string，只允许 `[0-9A-Fa-f]`，长度必须为偶数，不带 `0x` |
+| MAC | `XX:XX:XX:XX:XX:XX` 冒号分隔格式 |
+| 扩展 | 推荐小写 snake_case；扩展字段不得改变标准字段语义 |
 
 ### 9.6 WiFi：`data_type = "wifi"`
 
@@ -1586,7 +1605,7 @@ send(environment_envelope(sequence=sequence, ...))
 
 可扩展 `channel_width_mhz`、`standard`、`is_connected`、`vendor_oui` 等字段。服务端不重新计算或验证 BSSID、频率和信号值。
 
-### 9.7 Bluetooth/BLE：`data_type = "bluetooth"` 或 `"ble"`
+### 9.7 Bluetooth：`data_type = "bluetooth"`
 
 ```json
 {
@@ -1632,7 +1651,7 @@ send(environment_envelope(sequence=sequence, ...))
 
 经典 Bluetooth 和 BLE 可共用上述结构；通过 `technology` 区分。`rssi`、`tx_power` 和 `manufacturer_id` 必须传数值而不是带单位的字符串。若同时传原始字节和解析字段，解析字段应与原始字节一致；服务端只透传，不负责二者一致性验证。
 
-### 9.8 蜂窝基站：`data_type = "cell"` 或 `"cellular"`
+### 9.8 蜂窝基站：`data_type = "cell"`
 
 ```json
 {
@@ -1674,30 +1693,53 @@ send(environment_envelope(sequence=sequence, ...))
 
 GSM/WCDMA 通常使用 `lac + cid`，LTE 使用 `tac + cid + pci + rsrp`，NR 可增加 `nci`、`nrarfcn`、`ss_rsrp`、`ss_rsrq`、`ss_sinr`。未知 MCC/MNC/LAC/TAC/CID 应使用 `null` 或省略，不要统一填 `0`，避免与真实标识混淆。
 
-### 9.9 GNSS/GPS：`data_type = "gnss"` 或 `"gnss.route"`
+### 9.9 GNSS：`data_type = "gnss"`
 
-单点：
-
-```json
-{
-  "fix_at":1760000000000,"provider":"gps","latitude":39.9042,"longitude":116.4074,
-  "altitude_m":43.2,"accuracy_m":5.8,"speed_mps":1.2,"bearing_deg":90.0,
-  "satellites":18,"fix_quality":"3d","mocked":false
-}
-```
-
-轨迹：
+GNSS 表示卫星级观测；已计算出的定位结果使用 [9.10 GPS](#910-gps-data_type--gps)。
 
 ```json
-{"route_id":"route-example-01","points":[
-  {"timestamp":1760000000000,"latitude":39.9042,"longitude":116.4074,"altitude_m":43.2,"accuracy_m":5.8},
-  {"timestamp":1760000001000,"latitude":39.9043,"longitude":116.4075,"altitude_m":43.3,"accuracy_m":6.1}
-]}
+{"fix_at":1760000000000,"constellation":"gps","satellites":[{"type":"gps","svid":12,"azimuth_deg":123.4,"elevation_deg":45.6,"frequency_mhz":1575.42,"snr_db":35.5,"almanac":true,"ephemeris":true,"used":true}]}
 ```
 
-`latitude`/`longitude` 为 number；高度和精度单位米，速度单位 m/s，方向为 `0..360` 度，`satellites` 为整数，`mocked` 表示是否为模拟位置。服务端不验证位置真实性。
+| 字段 | JSON 类型 | 必填 | 单位/范围 | 说明 |
+|---|---|---:|---|---|
+| `fix_at` | integer | 否 | epoch milliseconds | 观测时间 |
+| `constellation` | string | 否 | - | 汇总星座；卫星明细使用 `type` |
+| `satellites` | object[] | 否 | 无结果使用 `[]` | 卫星级观测列表 |
+| `satellites[].type` | string | 是 | `gps`/`glonass`/`galileo`/`beidou`/`qzss`/`navic`/`sbas`/`unknown` | 星座类型 |
+| `satellites[].svid` | integer | 是 | `>=0` | 卫星编号 |
+| `satellites[].azimuth_deg` | number | 否 | degree，`0..＜360` | 方位角 |
+| `satellites[].elevation_deg` | number | 否 | degree，`0..90` | 高度角 |
+| `satellites[].frequency_mhz` | number | 否 | MHz，`>0` | 载波频率 |
+| `satellites[].snr_db` | number | 否 | dB | 信噪比 |
+| `satellites[].almanac` | boolean | 否 | - | 是否有历书 |
+| `satellites[].ephemeris` | boolean | 否 | - | 是否有星历 |
+| `satellites[].used` | boolean | 否 | - | 是否参与当前定位解算 |
 
-### 9.10 传感器：`data_type = "sensor.<name>"`
+### 9.10 GPS：`data_type = "gps"`
+
+GPS 表示已经计算出的 Location Fix 或轨迹点；GNSS 卫星状态另见 9.9。
+
+```json
+{"fix_at":1760000000000,"provider":"gps","latitude":39.9042,"longitude":116.4074,"altitude_m":43.2,"accuracy_m":5.8,"speed_mps":1.2,"bearing_deg":90.0,"satellites":18,"fix_quality":"3d","mocked":false}
+```
+
+| 字段 | JSON 类型 | 必填 | 单位/范围 | 说明 |
+|---|---|---:|---|---|
+| `fix_at` | integer | 否 | epoch milliseconds | 定位解时间 |
+| `provider` | string | 否 | 平台 provider 名称 | 例如 `gps` |
+| `latitude` | number | 否 | degree，`-90..90` | 纬度 |
+| `longitude` | number | 否 | degree，`-180..180` | 经度 |
+| `altitude_m` | number | 否 | m | 海拔 |
+| `accuracy_m` | number | 否 | m，`>=0` | 水平精度 |
+| `speed_mps` | number | 否 | m/s，`>=0` | 速度 |
+| `bearing_deg` | number | 否 | degree，`0..＜360` | 航向 |
+| `satellites` | integer | 否 | `>=0` | 使用/观测卫星数，具体含义由客户端说明 |
+| `fix_quality` | string | 否 | 扩展枚举 | 定位质量 |
+| `mocked` | boolean | 否 | - | 是否模拟位置 |
+| `points` | object[] | 否 | GPSPoint | 轨迹点数组；无结果使用 `[]` |
+
+### 9.11 传感器：`data_type = "sensor"`
 
 三轴传感器：
 
@@ -1718,27 +1760,39 @@ GSM/WCDMA 通常使用 `lac + cid`，LTE 使用 `tac + cid + pci + rsrp`，NR �
 
 建议为每种传感器使用稳定类型，如 `sensor.accelerometer`、`sensor.gyroscope`、`sensor.temperature`。采样时间使用 epoch 毫秒；数值使用 JSON number；单位必须明确，例如 `m/s2`、`rad/s`、`degC`、`percent`、`hPa`、`lux`；同一字段不能无标识地切换单位。
 
-### 9.11 SIM/订阅状态：`data_type = "sim"`
+### 9.12 Environment：`data_type = "environment"`
+
+Environment 用于 IoT 环境监测，不是 Sensor 的别名。标准字段采用 `readings` 对象；每个 reading 的 `value` 是 JSON number，`unit` 必须使用固定枚举。
 
 ```json
-{
-  "sim_slot":0,"present":true,"operator_name":"Example Operator","mcc":"460","mnc":"01",
-  "country_iso":"cn","roaming":false,"network_type":"LTE",
-  "subscription_id_hash":"<anonymized-id>"
-}
+{"timestamp":1760000000000,"readings":{"temperature":{"value":25.4,"unit":"degC"},"humidity":{"value":62.1,"unit":"percent"},"pressure":{"value":1013.25,"unit":"hPa"},"co2":{"value":650,"unit":"ppm"},"pm2_5":{"value":12.3,"unit":"ug/m3"},"illuminance":{"value":180,"unit":"lux"}}}
 ```
 
-`mcc`/`mnc` 推荐使用 string 以保留前导零；`sim_slot` 从 `0` 开始。IMSI、ICCID 和电话号码等敏感字段默认不要明文发送；如确需发送，应在上层协议约定脱敏或加密。
+| reading key | unit | 说明 |
+|---|---|---|
+| `temperature` | `degC` | 温度 |
+| `humidity` | `percent` | 相对湿度 |
+| `pressure` | `hPa` | 气压 |
+| `co2` | `ppm` | 二氧化碳 |
+| `pm1`、`pm2_5`、`pm10` | `ug/m3` | 颗粒物 |
+| `illuminance` | `lux` | 照度 |
+| `noise` | `dBA` | A 计权噪声 |
 
-### 9.12 自定义数据类型
+允许使用 `custom_*`、`vendor_*` 扩展 reading，但标准 key 的单位不可替换。
 
-任何匹配 `^[a-z][a-z0-9_.-]{0,63}$` 的类型都可使用，例如 `battery`、`network.dns`、`custom.vendor_metric`。自定义类型必须保证 `data` 顶层为 object、字段类型/单位/时间语义稳定、二进制使用 Base64/HEX、序列号严格递增；不要用已定义的 `wifi`、`bluetooth`、`cell` 名称承载不兼容结构。
+### 9.13 Other：`data_type = "other"`
 
-### 9.13 Token 对象
+用于无法归入 Wi-Fi、Bluetooth、Cell、GPS、GNSS、Sensor 或 Environment 的数据。仍要求 `data` 是 JSON object，并允许扩展字段；例如图像元数据或厂商专有载荷可以放在这里。敏感内容和二进制内容仍必须遵循 Base64/HEX 规则。
+
+### 9.14 历史数据与扩展字段
+
+历史数据库行不会被迁移或删除。`GET /api/latest-data` 保留原始 `data_type`，并增加 `data_type_normalized` 供 Dashboard 和客户端路由；未知历史类型显示为 `other`。新客户端必须使用 canonical 类型，不能创建新的同义名称。
+
+### 9.15 Token 对象
 
 见 [6.3](#63-get-apitokens-查询-token)。`created_at` 和 `last_used_at` 为 epoch 毫秒；`last_used_at` 在成功 WebSocket 认证时更新。
 
-### 9.14 分页对象
+### 9.16 分页对象
 
 ```json
 {"page":1,"page_size":25,"total":100}
