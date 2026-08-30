@@ -241,11 +241,11 @@ class EnvironmentEnvelope(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     type: str = "environment_data"
-    version: int = Field(default=1, ge=1, le=1)
+    version: StrictInt = Field(default=1, ge=1, le=1)
     device_id: str = Field(min_length=1, max_length=128)
     data_type: str = Field(min_length=1, max_length=64)
-    timestamp: int = Field(gt=0)
-    sequence: int = Field(ge=0)
+    timestamp: StrictInt = Field(gt=0)
+    sequence: StrictInt = Field(ge=0)
     data: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("data_type")

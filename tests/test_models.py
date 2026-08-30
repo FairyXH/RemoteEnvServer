@@ -46,7 +46,17 @@ def test_numeric_standard_fields_do_not_accept_numeric_strings():
         })
 
 
-def test_historical_type_prefixes_normalize_to_parent_type():
+def test_envelope_numeric_fields_do_not_accept_numeric_strings():
+    import pytest
+    base = {
+        "device_id": "d1", "data_type": "other", "data": {},
+        "version": 1, "timestamp": 1760000000000, "sequence": 1,
+    }
+    for field in ("version", "timestamp", "sequence"):
+        payload = {**base, field: str(base[field])}
+        with pytest.raises(ValueError):
+            EnvironmentEnvelope.model_validate(payload)
+
     assert EnvironmentEnvelope.model_validate({
         "device_id": "d1", "timestamp": 1760000000000, "sequence": 1,
         "data_type": "sensor.temperature", "data": {"sensor": "temperature"},
