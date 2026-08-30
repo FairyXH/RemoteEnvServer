@@ -12,7 +12,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from .database import Database, TokenRecord, now_ms, token_fingerprint
-from .models import AuthMessage, DeviceRegistration, EnvironmentEnvelope, HeartbeatMessage, SubscriptionMessage, normalize_data_type
+from .models import AuthMessage, DeviceRegistration, EnvironmentEnvelope, HeartbeatMessage, SubscriptionMessage, canonical_data_type, normalize_data_type
 
 LOGGER = logging.getLogger("remote_env.server")
 
@@ -329,7 +329,7 @@ class RemoteBus:
                 session for session in self.sessions
                 if session.role == "consumer"
                 and self.consumer_can_access(session, payload["device_id"])
-                and normalize_data_type(payload["data_type"]) in session.subscriptions.get(payload["device_id"], set())
+                and canonical_data_type(payload["data_type"]) in session.subscriptions.get(payload["device_id"], set())
             ]
         for session in sessions:
             self.database.record_access_event(

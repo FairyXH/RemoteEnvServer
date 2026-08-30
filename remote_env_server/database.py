@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .models import DATA_TYPE_ALIASES, normalize_data_type
+from .models import DATA_TYPE_ALIASES, canonical_data_type, normalize_data_type
 
 TOKEN_PREFIX = "rev1_"
 ADMIN_PASSWORD_KEY = "admin_password_hash"
@@ -294,7 +294,7 @@ class Database:
                     device_ids,
                 ).fetchall()
                 for data_row in data_rows:
-                    canonical = normalize_data_type(data_row["data_type"])
+                    canonical = canonical_data_type(data_row["data_type"])
                     last_data[data_row["device_id"]][canonical] = max(
                         last_data[data_row["device_id"]].get(canonical, 0),
                         int(data_row["timestamp"]),
@@ -524,7 +524,7 @@ class Database:
             ).fetchall()
         result: dict[str, int] = {}
         for row in rows:
-            canonical = normalize_data_type(row["data_type"])
+            canonical = canonical_data_type(row["data_type"])
             result[canonical] = max(result.get(canonical, 0), int(row["timestamp"]))
         return result
 
@@ -570,7 +570,7 @@ class Database:
 
     def latest_sequence(self, device_id: str, data_type: str) -> int | None:
         """Return the newest sequence across canonical and historical type keys."""
-        canonical = normalize_data_type(data_type)
+        canonical = canonical_data_type(data_type)
         aliases = [canonical]
         aliases.extend(historical for historical, target in DATA_TYPE_ALIASES.items() if target == canonical)
         placeholders = ",".join("?" for _ in aliases)
@@ -642,7 +642,7 @@ class Database:
         result = []
         for row in rows:
             payload = json.loads(row["envelope_json"])
-            payload["data_type_normalized"] = normalize_data_type(payload["data_type"])
+            payload["data_type_normalized"] = canonical_data_type(payload["data_type"])
             result.append(payload)
         return result
 

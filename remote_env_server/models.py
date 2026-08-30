@@ -17,6 +17,8 @@ DATA_TYPE_ALIASES = {
     "gps.route": "gps",
     "sensor.temperature": "sensor",
     "sensor.accelerometer": "sensor",
+    "sim": "other",
+    "battery": "other",
 }
 MAX_DATA_TYPES = 32
 HEX_RE = re.compile(r"^[0-9A-Fa-f]*$")
@@ -36,6 +38,14 @@ def normalize_data_type(value: str, *, allow_alias: bool = True) -> str:
     if value not in STANDARD_DATA_TYPES:
         raise ValueError(f"unsupported data_type: {value}")
     return value
+
+
+def canonical_data_type(value: str) -> str:
+    """Return a safe display/routing type for persisted legacy rows."""
+    try:
+        return normalize_data_type(value)
+    except ValueError:
+        return "other"
 
 
 class ExtraModel(BaseModel):
@@ -255,7 +265,7 @@ class EnvironmentEnvelope(BaseModel):
 
     @model_validator(mode="after")
     def validate_data_schema(self) -> "EnvironmentEnvelope":
-        self.data = DATA_MODELS[self.data_type].model_validate(self.data).model_dump(exclude_unset=False)
+        self.data = DATA_MODELS[self.data_type].model_validate(self.data).model_dump(exclude_unset=True)
         return self
 
 
