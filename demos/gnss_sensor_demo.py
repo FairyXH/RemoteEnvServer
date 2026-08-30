@@ -171,8 +171,7 @@ async def run(url: str, device_id: str, token: str, rounds: int, verify_tls: boo
                 "capabilities": [
                     "gnss",
                     "gps",
-                    "sensor.accelerometer",
-                    "sensor.temperature",
+                    "sensor",
                 ],
             },
         }
@@ -181,15 +180,11 @@ async def run(url: str, device_id: str, token: str, rounds: int, verify_tls: boo
         await receive_until(socket, lambda message: message.get("type") == "device_list")
         print("Authenticated: server accepted collector role and device identity.")
 
-        sequences = {
-            "gnss": unix_ms(),
-            "sensor.accelerometer": unix_ms(),
-            "sensor.temperature": unix_ms(),
-        }
+        sequences = {"gnss": unix_ms(), "sensor": unix_ms()}
         generators: list[tuple[str, Callable[[int], dict[str, Any]]]] = [
             ("gnss", gnss_data),
-            ("sensor.accelerometer", accelerometer_data),
-            ("sensor.temperature", temperature_data),
+            ("sensor", accelerometer_data),
+            ("sensor", temperature_data),
         ]
         for round_no in range(1, rounds + 1):
             print(f"\nRound {round_no}/{rounds}")
