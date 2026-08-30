@@ -1,13 +1,213 @@
 from __future__ import annotations
 
+import base64
 import re
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-DATA_TYPE_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+DataType = Literal["wifi", "bluetooth", "cell", "gps", "gnss", "sensor", "environment", "other"]
+STANDARD_DATA_TYPES = frozenset({"wifi", "bluetooth", "cell", "gps", "gnss", "sensor", "environment", "other"})
+DATA_TYPE_ALIASES = {
+    "ble": "bluetooth",
+    "bluetooth_data": "bluetooth",
+    "cellular": "cell",
+    "gnss.route": "gnss",
+    "gps.route": "gps",
+    "sensor.temperature": "sensor",
+    "sensor.accelerometer": "sensor",
+}
 MAX_DATA_TYPES = 32
+HEX_RE = re.compile(r"^[0-9A-Fa-f]*$")
+UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
+
+
+def normalize_data_type(value: str, *, allow_alias: bool = True) -> str:
+    if not isinstance(value, str):
+        raise ValueError("data_type must be a string")
+    value = value.strip().lower()
+    if allow_alias:
+        value = DATA_TYPE_ALIASES.get(value, value)
+    if value not in STANDARD_DATA_TYPES:
+        raise ValueError(f"unsupported data_type: {value}")
+    return value
+
+
+class ExtraModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class WiFiNetwork(ExtraModel):
+    ssid: str | None = None
+    bssid: str | None = Field(default=None, pattern=r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+    signal_dbm: float | None = Field(default=None, ge=-150, le=0)
+    rssi: float | None = Field(default=None, ge=-150, le=0)
+    frequency_mhz: float | None = Field(default=None, gt=0)
+    channel: int | None = Field(default=None, ge=0)
+    band: Literal["2_4ghz", "5ghz", "6ghz", "unknown"] | None = None
+    security: list[str] | None = None
+    hidden: bool | None = None
+    timestamp: int | None = Field(default=None, gt=0)
+
+
+class WiFiData(ExtraModel):
+    scan_started_at: int | None = Field(default=None, gt=0)
+    scan_finished_at: int | None = Field(default=None, gt=0)
+    interface: str | None = None
+    networks: list[WiFiNetwork] = Field(default_factory=list)
+
+
+class BluetoothDevice(ExtraModel):
+    address: str | None = Field(default=None, pattern=r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+    address_type: Literal["public", "random", "static_random", "unknown"] | None = None
+    name: str | None = None
+    rssi: float | None = Field(default=None, ge=-150, le=0)
+    tx_power: float | None = None
+    manufacturer_id: int | None = Field(default=None, ge=0, le=65535)
+    manufacturer_data: str | None = None
+    service_uuids: list[str] | None = None
+    service_data: dict[str, str] | None = None
+    raw: str | None = None
+    rawHex: str | None = None
+    rawLength: int | None = Field(default=None, ge=0)
+    timestamp: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def validate_binary(self) -> "BluetoothDevice":
+        for field in ("manufacturer_data", "raw"):
+            value = getattr(self, field)
+            if value is not None:
+                try:
+                    base64.b64decode(value, validate=True)
+                except Exception as error:
+                    raise ValueError(f"{field} must be valid Base64") from error
+        if self.rawHex is not None and (len(self.rawHex) % 2 or not HEX_RE.fullmatch(self.rawHex)):
+            raise ValueError("rawHex must be an even-length HEX string without 0x prefix")
+        if self.service_data:
+            for uuid, value in self.service_data.items():
+                if not UUID_RE.fullmatch(uuid):
+                    raise ValueError("service_data keys must be UUIDs")
+                try:
+                    base64.b64decode(value, validate=True)
+                except Exception as error:
+                    raise ValueError("service_data values must be valid Base64") from error
+        return self
+
+
+class BluetoothData(ExtraModel):
+    scan_started_at: int | None = Field(default=None, gt=0)
+    scan_finished_at: int | None = Field(default=None, gt=0)
+    technology: Literal["ble", "bluetooth_classic", "unknown"] = "unknown"
+    devices: list[BluetoothDevice] = Field(default_factory=list)
+
+
+class CellObservation(ExtraModel):
+    radio: str | None = None
+    technology: str | None = None
+    mcc: str | None = Field(default=None, pattern=r"^\\d{1,3}$")
+    mnc: str | None = Field(default=None, pattern=r"^\\d{1,3}$")
+    lac: int | None = Field(default=None, ge=0)
+    tac: int | None = Field(default=None, ge=0)
+    cid: int | None = Field(default=None, ge=0)
+    pci: int | None = Field(default=None, ge=0)
+    arfcn: int | None = Field(default=None, ge=0)
+    rssi: float | None = None
+    signal_dbm: float | None = None
+    rsrp: float | None = None
+    rsrq: float | None = None
+    asu: float | None = None
+
+
+class CellData(ExtraModel):
+    observed_at: int | None = Field(default=None, gt=0)
+    network_type: str | None = None
+    sim_slot: int | None = Field(default=None, ge=0)
+    registered: bool | None = None
+    serving: CellObservation | None = None
+    neighbors: list[CellObservation] = Field(default_factory=list)
+
+
+class GPSPoint(ExtraModel):
+    timestamp: int | None = Field(default=None, gt=0)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    altitude_m: float | None = None
+    accuracy_m: float | None = Field(default=None, ge=0)
+
+
+class GPSData(ExtraModel):
+    fix_at: int | None = Field(default=None, gt=0)
+    provider: str | None = None
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    altitude_m: float | None = None
+    accuracy_m: float | None = Field(default=None, ge=0)
+    speed_mps: float | None = Field(default=None, ge=0)
+    bearing_deg: float | None = Field(default=None, ge=0, lt=360)
+    satellites: int | None = Field(default=None, ge=0)
+    fix_quality: str | None = None
+    mocked: bool | None = None
+    points: list[GPSPoint] = Field(default_factory=list)
+
+
+class GNSSSatellite(ExtraModel):
+    azimuth_deg: float | None = Field(default=None, ge=0, lt=360)
+    elevation_deg: float | None = Field(default=None, ge=0, le=90)
+    type: Literal["gps", "glonass", "galileo", "beidou", "qzss", "navic", "sbas", "unknown"] = "unknown"
+    svid: int = Field(ge=0)
+    frequency_mhz: float | None = Field(default=None, gt=0)
+    snr_db: float | None = None
+    almanac: bool | None = None
+    ephemeris: bool | None = None
+    used: bool | None = None
+
+
+class GNSSData(ExtraModel):
+    fix_at: int | None = Field(default=None, gt=0)
+    constellation: str | None = None
+    satellites: list[GNSSSatellite] = Field(default_factory=list)
+
+
+class SensorSample(ExtraModel):
+    timestamp: int = Field(gt=0)
+    x: float | None = None
+    y: float | None = None
+    z: float | None = None
+    value: float | None = None
+
+
+class SensorData(ExtraModel):
+    sensor_type: str | None = None
+    sensor: str | None = None
+    unit: str | None = None
+    sampling_hz: float | None = Field(default=None, gt=0)
+    timestamp: int | None = Field(default=None, gt=0)
+    value: float | None = None
+    values: list[float] | None = None
+    samples: list[SensorSample] = Field(default_factory=list)
+    readings: list[SensorSample] = Field(default_factory=list)
+
+
+class EnvironmentReading(ExtraModel):
+    value: float
+    unit: Literal["degC", "percent", "hPa", "ppm", "ug/m3", "lux", "dBA"]
+
+
+class EnvironmentData(ExtraModel):
+    timestamp: int | None = Field(default=None, gt=0)
+    readings: dict[str, EnvironmentReading] = Field(default_factory=dict)
+
+
+class OtherData(ExtraModel):
+    pass
+
+
+DATA_MODELS = {
+    "wifi": WiFiData, "bluetooth": BluetoothData, "cell": CellData,
+    "gps": GPSData, "gnss": GNSSData, "sensor": SensorData,
+    "environment": EnvironmentData, "other": OtherData,
+}
 
 
 class AuthMessage(BaseModel):
@@ -47,10 +247,12 @@ class EnvironmentEnvelope(BaseModel):
     @field_validator("data_type")
     @classmethod
     def validate_data_type(cls, value: str) -> str:
-        value = value.strip().lower()
-        if not DATA_TYPE_RE.fullmatch(value):
-            raise ValueError("data_type must match ^[a-z][a-z0-9_.-]{0,63}$")
-        return value
+        return normalize_data_type(value)
+
+    @model_validator(mode="after")
+    def validate_data_schema(self) -> "EnvironmentEnvelope":
+        self.data = DATA_MODELS[self.data_type].model_validate(self.data).model_dump(exclude_unset=False)
+        return self
 
 
 class SubscriptionMessage(BaseModel):
@@ -66,8 +268,7 @@ class SubscriptionMessage(BaseModel):
         result = []
         for value in values:
             value = value.strip().lower()
-            if not DATA_TYPE_RE.fullmatch(value):
-                raise ValueError(f"invalid data type: {value}")
+            value = normalize_data_type(value)
             if value not in result:
                 result.append(value)
         return result
