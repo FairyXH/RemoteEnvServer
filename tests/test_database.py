@@ -10,7 +10,12 @@ def test_latest_lookup_and_sequence_include_historical_aliases(tmp_path):
             "type": "environment_data", "version": 1, "device_id": "d1",
             "data_type": "ble", "timestamp": 1000, "sequence": 7, "data": {},
         })
+        database.save_latest({
+            "type": "environment_data", "version": 1, "device_id": "d1",
+            "data_type": "legacy.vendor_metric", "timestamp": 1100, "sequence": 1, "data": {"value": 1},
+        })
         assert database.latest_sequence("d1", "bluetooth") == 7
         assert database.latest_for("d1", {"bluetooth"})[0]["data_type"] == "ble"
+        assert database.latest_for("d1", {"other"})[0]["data_type"] == "legacy.vendor_metric"
     finally:
         database.close()

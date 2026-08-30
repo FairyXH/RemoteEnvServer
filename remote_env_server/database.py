@@ -594,7 +594,7 @@ class Database:
         canonical_types = {normalize_data_type(value) for value in data_types}
         return [
             row for row in result
-            if normalize_data_type(row.get("data_type", "other")) in canonical_types
+            if canonical_data_type(row.get("data_type", "other")) in canonical_types
         ]
 
     def record_connection(self, role: str, device_id: str | None, remote: str) -> int:
