@@ -105,6 +105,8 @@ class BluetoothDevice(ExtraModel):
     address: str | None = Field(default=None, pattern=r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
     address_type: Literal["public", "random", "static_random", "unknown"] | None = None
     name: str | None = None
+    is_connected: bool | None = None
+    is_paired: bool | None = None
     rssi: StrictFloat | None = Field(default=None, ge=-150, le=0)
     tx_power: StrictFloat | None = None
     manufacturer_id: StrictInt | None = Field(default=None, ge=0, le=65535)
@@ -142,6 +144,7 @@ class BluetoothData(ExtraModel):
     scan_started_at: int | None = Field(default=None, gt=0)
     scan_finished_at: int | None = Field(default=None, gt=0)
     technology: Literal["ble", "bluetooth_classic", "unknown"] = "unknown"
+    is_enabled: bool | None = None
     devices: list[BluetoothDevice] = Field(default_factory=list)
 
 
@@ -166,6 +169,7 @@ class CellData(ExtraModel):
     observed_at: StrictInt | None = Field(default=None, gt=0)
     network_type: str | None = None
     sim_slot: StrictInt | None = Field(default=None, ge=0)
+    is_connected: bool | None = None
     registered: bool | None = None
     serving: CellObservation | None = None
     neighbors: list[CellObservation] = Field(default_factory=list)

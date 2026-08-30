@@ -62,6 +62,25 @@ def test_connected_wifi_requires_connection_details():
         })
 
 
+def test_cell_and_bluetooth_connection_states_are_supported():
+    cell = EnvironmentEnvelope.model_validate({
+        "device_id": "d1", "timestamp": 1760000000000, "sequence": 1,
+        "data_type": "cell", "data": {"is_connected": True, "registered": True},
+    })
+    assert cell.data["is_connected"] is True
+
+    bluetooth = EnvironmentEnvelope.model_validate({
+        "device_id": "d1", "timestamp": 1760000000001, "sequence": 2,
+        "data_type": "bluetooth", "data": {
+            "is_enabled": True,
+            "devices": [{"name": "Headset", "is_connected": True, "is_paired": True}],
+        },
+    })
+    device = bluetooth.data["devices"][0]
+    assert device["is_connected"] is True
+    assert device["is_paired"] is True
+
+
 def test_invalid_standard_field_is_rejected():
     import pytest
     with pytest.raises(ValueError):

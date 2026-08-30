@@ -1654,10 +1654,13 @@ send(environment_envelope(sequence=sequence, ...))
 |---|---|---|
 | `scan_started_at`/`scan_finished_at` | integer | 扫描窗口起止时间，epoch 毫秒 |
 | `technology` | string | 推荐 `ble` 或 `bluetooth_classic` |
+| `is_enabled` | boolean | 本机 Bluetooth 适配器是否已开启；不代表某个远端设备已连接 |
 | `devices` | object[] | 发现设备列表；无结果传 `[]` |
 | `address` | string/null | 设备 MAC 或稳定匿名地址 |
 | `address_type` | string | BLE 地址类型，如 `public`、`random`、`static_random` |
 | `name` | string/null | 广播名称/设备名称 |
+| `is_connected` | boolean/null | 该具体 Bluetooth 设备当前是否已连接 |
+| `is_paired` | boolean/null | 该具体 Bluetooth 设备当前是否已配对/绑定 |
 | `rssi` | number | 接收信号强度，dBm |
 | `tx_power` | number/null | 广播声明的发射功率，dBm |
 | `manufacturer_id` | integer/null | Bluetooth SIG 公司标识 |
@@ -1668,6 +1671,8 @@ send(environment_envelope(sequence=sequence, ...))
 | `timestamp` | integer | 单条发现记录时间，epoch 毫秒 |
 
 经典 Bluetooth 和 BLE 可共用上述结构；通过 `technology` 区分。`rssi`、`tx_power` 和 `manufacturer_id` 必须传数值而不是带单位的字符串。若同时传原始字节和解析字段，解析字段应与原始字节一致；服务端只透传，不负责二者一致性验证。
+
+`is_enabled` 表示本机 Bluetooth 适配器状态；`devices[].is_connected` 和 `devices[].is_paired` 表示具体远端设备状态，三者语义不同。BLE 扫描结果通常只能可靠提供发现信息，无法据此推断已配对或已连接状态；不能获得状态时省略字段或传 `null`。
 
 ### 9.8 蜂窝基站：`data_type = "cell"`
 
@@ -1693,6 +1698,7 @@ send(environment_envelope(sequence=sequence, ...))
 | `observed_at` | integer | 观测时间，epoch 毫秒 |
 | `network_type` | string | `GSM`、`WCDMA`、`LTE` 或 `NR` |
 | `sim_slot` | integer | SIM 卡槽，通常从 `0` 开始 |
+| `is_connected` | boolean/null | 当前是否已连接/驻留蜂窝网络；无法判断时省略或传 `null` |
 | `registered` | boolean | 是否注册到移动网络 |
 | `serving` | object | 当前服务小区 |
 | `neighbors` | object[] | 邻区列表；无结果传 `[]` |
@@ -1710,6 +1716,8 @@ send(environment_envelope(sequence=sequence, ...))
 | `asu` | number | Android/平台 ASU 值，不等同于 dBm |
 
 GSM/WCDMA 通常使用 `lac + cid`，LTE 使用 `tac + cid + pci + rsrp`，NR 可增加 `nci`、`nrarfcn`、`ss_rsrp`、`ss_rsrq`、`ss_sinr`。未知 MCC/MNC/LAC/TAC/CID 应使用 `null` 或省略，不要统一填 `0`，避免与真实标识混淆。
+
+`registered` 保留原有是否注册到移动网络的语义；`is_connected` 表示当前是否存在可用的蜂窝连接/驻留状态，客户端无法区分时可以只提供 `registered`。
 
 ### 9.9 GNSS：`data_type = "gnss"`
 

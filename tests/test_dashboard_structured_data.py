@@ -14,3 +14,6 @@ def test_dashboard_has_structured_renderer_for_all_standard_data_types():
     assert "网关" in script
     assert "DNS 服务器" in script
     assert "IP 地址" in script
+    assert "蓝牙已开启" in script
+    assert "已配对" in script
+    assert "已注册" in script
