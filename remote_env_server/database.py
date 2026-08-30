@@ -294,7 +294,11 @@ class Database:
                     device_ids,
                 ).fetchall()
                 for data_row in data_rows:
-                    last_data[data_row["device_id"]][data_row["data_type"]] = int(data_row["timestamp"])
+                    canonical = normalize_data_type(data_row["data_type"])
+                    last_data[data_row["device_id"]][canonical] = max(
+                        last_data[data_row["device_id"]].get(canonical, 0),
+                        int(data_row["timestamp"]),
+                    )
         result = []
         for row in rows:
             result.append({
@@ -518,7 +522,11 @@ class Database:
                 "SELECT data_type, timestamp FROM latest_data WHERE device_id=?",
                 (device_id,),
             ).fetchall()
-        return {str(row["data_type"]): int(row["timestamp"]) for row in rows}
+        result: dict[str, int] = {}
+        for row in rows:
+            canonical = normalize_data_type(row["data_type"])
+            result[canonical] = max(result.get(canonical, 0), int(row["timestamp"]))
+        return result
 
     def save_latest(self, envelope: dict[str, Any]) -> None:
         import json
@@ -631,7 +639,12 @@ class Database:
                 rows = self._conn.execute(
                     "SELECT envelope_json FROM latest_data ORDER BY device_id, data_type"
                 ).fetchall()
-        return [json.loads(row["envelope_json"]) for row in rows]
+        result = []
+        for row in rows:
+            payload = json.loads(row["envelope_json"])
+            payload["data_type_normalized"] = normalize_data_type(payload["data_type"])
+            result.append(payload)
+        return result
 
     def data_summary(self) -> dict[str, dict[str, Any]]:
         with self._lock:
